@@ -15,10 +15,24 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
+const (
+	// ARN validation patterns for IAM role ARNs
+	arnPrefix     = "arn:aws"
+	arnIAMPattern = ":iam::"
+	arnRoleType   = ":role/"
+)
+
 // Client wraps the AWS Lambda client with additional configuration
 type Client struct {
 	svc     LambdaAPI
 	verbose bool
+}
+
+// logf logs a formatted message if verbose mode is enabled
+func (c *Client) logf(format string, v ...any) {
+	if c.verbose {
+		log.Printf(format, v...)
+	}
 }
 
 // Config holds configuration for the Lambda client
@@ -31,8 +45,8 @@ type Config struct {
 
 // InvokeResult represents the result of a Lambda invocation
 type InvokeResult struct {
-	StatusCode int
-	Payload    []byte
+	StatusCode int    // HTTP status code from Lambda invocation (e.g., 200, 202)
+	Payload    []byte // Raw JSON response payload from Lambda function
 }
 
 // NewClient creates a new Lambda client with the specified configuration
@@ -53,7 +67,7 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	// If role ARN is provided, assume the role
 	if cfg.RoleARN != "" {
 		// Validate role ARN format - support all AWS partitions (aws, aws-us-gov, aws-cn, etc.)
-		if !strings.HasPrefix(cfg.RoleARN, "arn:aws") || !strings.Contains(cfg.RoleARN, ":iam::") || !strings.Contains(cfg.RoleARN, ":role/") {
+		if !strings.HasPrefix(cfg.RoleARN, arnPrefix) || !strings.Contains(cfg.RoleARN, arnIAMPattern) || !strings.Contains(cfg.RoleARN, arnRoleType) {
 			return nil, fmt.Errorf("invalid role ARN format: must be arn:aws[-partition]:iam::ACCOUNT:role/NAME")
 		}
 
@@ -75,10 +89,12 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 
-	return &Client{
+	client := &Client{
 		svc:     lambda.NewFromConfig(awsCfg),
 		verbose: cfg.Verbose,
-	}, nil
+	}
+
+	return client, nil
 }
 
 // NewClientWithAPI creates a new Lambda client with a custom LambdaAPI implementation.
@@ -92,10 +108,8 @@ func NewClientWithAPI(svc LambdaAPI, cfg Config) *Client {
 
 // InvokeSync invokes a Lambda function synchronously (RequestResponse)
 func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []byte) (*InvokeResult, error) {
-	if c.verbose {
-		log.Printf("Invoking Lambda synchronously: %s", functionARN)
-		log.Printf("Payload: %s", string(payload))
-	}
+	c.logf("Invoking Lambda synchronously: %s", functionARN)
+	c.logf("Payload: %s", string(payload))
 
 	input := &lambda.InvokeInput{
 		FunctionName:   aws.String(functionARN),
@@ -108,11 +122,9 @@ func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []b
 		return nil, fmt.Errorf("failed to invoke Lambda: %w", err)
 	}
 
-	if c.verbose {
-		log.Printf("Lambda StatusCode: %d", output.StatusCode)
-		if output.FunctionError != nil {
-			log.Printf("Lambda FunctionError: %s", *output.FunctionError)
-		}
+	c.logf("Lambda StatusCode: %d", output.StatusCode)
+	if output.FunctionError != nil {
+		c.logf("Lambda FunctionError: %s", *output.FunctionError)
 	}
 
 	// Check for function errors
@@ -131,10 +143,8 @@ func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []b
 
 // InvokeAsync invokes a Lambda function asynchronously (Event)
 func (c *Client) InvokeAsync(ctx context.Context, functionARN string, payload []byte) (*InvokeResult, error) {
-	if c.verbose {
-		log.Printf("Invoking Lambda asynchronously: %s", functionARN)
-		log.Printf("Payload: %s", string(payload))
-	}
+	c.logf("Invoking Lambda asynchronously: %s", functionARN)
+	c.logf("Payload: %s", string(payload))
 
 	input := &lambda.InvokeInput{
 		FunctionName:   aws.String(functionARN),
@@ -147,9 +157,7 @@ func (c *Client) InvokeAsync(ctx context.Context, functionARN string, payload []
 		return nil, fmt.Errorf("failed to invoke Lambda asynchronously: %w", err)
 	}
 
-	if c.verbose {
-		log.Printf("Lambda StatusCode: %d", output.StatusCode)
-	}
+	c.logf("Lambda StatusCode: %d", output.StatusCode)
 
 	// For async invocations, StatusCode 202 indicates successful queuing
 	return &InvokeResult{

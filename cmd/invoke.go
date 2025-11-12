@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"time"
 
 	"github.com/nexthink-oss/lambda/internal/lambda"
 	"github.com/nexthink-oss/lambda/internal/output"
@@ -17,14 +16,6 @@ import (
 
 // NewInvokeCmd creates and returns the invoke subcommand
 func NewInvokeCmd() *cobra.Command {
-	var (
-		payloadFlag string
-		stdinFlag   bool
-		asyncFlag   bool
-		timeoutFlag time.Duration
-		jqFlag      string
-	)
-
 	cmd := &cobra.Command{
 		Use:   "invoke [function-name-or-arn]",
 		Short: "Invoke an AWS Lambda function",
@@ -101,32 +92,18 @@ Examples:
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInvoke(args, payloadFlag, stdinFlag, asyncFlag, timeoutFlag, jqFlag)
-		},
+		RunE:          runInvoke,
 	}
 
-	// Define flags
-	cmd.Flags().StringVar(&payloadFlag, "payload", "", "JSON payload to send to Lambda (can be inline JSON or path to file)")
-	cmd.Flags().BoolVar(&stdinFlag, "stdin", false, "Read payload from stdin")
-	cmd.Flags().BoolVar(&asyncFlag, "async", false, "Use asynchronous invocation (Event type)")
-	cmd.Flags().DurationVar(&timeoutFlag, "timeout", 5*time.Minute, "Timeout for Lambda invocation")
-	cmd.Flags().StringVar(&jqFlag, "jq", "", "jq expression to filter JSON output (e.g., '.payload')")
-
-	// Bind flags to Viper
-	_ = viper.BindPFlag("payload", cmd.Flags().Lookup("payload"))
-	_ = viper.BindPFlag("stdin", cmd.Flags().Lookup("stdin"))
-	_ = viper.BindPFlag("async", cmd.Flags().Lookup("async"))
-	_ = viper.BindPFlag("timeout", cmd.Flags().Lookup("timeout"))
-	_ = viper.BindPFlag("verbose", cmd.Flags().Lookup("verbose"))
-	_ = viper.BindPFlag("jq", cmd.Flags().Lookup("jq"))
+	// Flags are inherited as persistent flags from root command
+	// No need to redefine them here - they're automatically available
 
 	return cmd
 }
 
-func runInvoke(args []string, payloadFlag string, stdinFlag, asyncFlag bool, timeoutFlag time.Duration, jqFlag string) error {
-	// Get function name/ARN from args or environment
-	var functionName string
+func runInvoke(cmd *cobra.Command, args []string) error {
+	// Get function name from args or viper
+	functionName := ""
 	if len(args) > 0 {
 		functionName = args[0]
 	} else {
@@ -134,88 +111,72 @@ func runInvoke(args []string, payloadFlag string, stdinFlag, asyncFlag bool, tim
 	}
 
 	if functionName == "" {
-		return fmt.Errorf("function name or ARN is required (provide as argument or set LAMBDA_FUNCTION_ARN)")
+		return cmd.Help()
 	}
 
-	// Handle Viper overrides for flags
-	if viper.IsSet("payload") && payloadFlag == "" {
-		payloadFlag = viper.GetString("payload")
-	}
-	if viper.IsSet("stdin") && !stdinFlag {
-		stdinFlag = viper.GetBool("stdin")
-	}
-	if viper.IsSet("async") && !asyncFlag {
-		asyncFlag = viper.GetBool("async")
-	}
-	if viper.IsSet("timeout") {
-		if viperTimeout := viper.GetDuration("timeout"); viperTimeout > 0 {
-			timeoutFlag = viperTimeout
-		}
-	}
-
-	// Get verbose setting from Viper (persistent flag from root command)
-	verboseFlag := viper.GetBool("verbose")
+	// Get all config from Viper (handles priority: flags > env > defaults automatically)
+	payload := viper.GetString("payload")
+	stdin := viper.GetBool("stdin")
+	async := viper.GetBool("async")
+	timeout := viper.GetDuration("timeout")
+	jq := viper.GetString("jq")
+	verbose := viper.GetBool("verbose")
 
 	// Validate jq expression early
-	if jqFlag != "" {
-		if _, err := output.ApplyJQ([]byte("{}"), jqFlag); err != nil {
-			_ = output.PrintErrorWithMessage(functionName, fmt.Sprintf("invalid jq expression: %v", err), "")
-			os.Exit(1)
+	if jq != "" {
+		if _, err := output.ApplyJQ([]byte("{}"), jq); err != nil {
+			return output.PrintErrorWithMessage(functionName, fmt.Sprintf("invalid jq expression: %v", err), "")
 		}
 	}
 
-	// Disable standard log output unless verbose mode is enabled
-	if !verboseFlag {
+	// Configure logging
+	if !verbose {
 		log.SetOutput(io.Discard)
 	} else {
 		log.SetOutput(os.Stderr)
 	}
 
 	// Get payload
-	payload, err := getPayload(payloadFlag, stdinFlag)
+	payloadBytes, err := getPayload(payload, stdin)
 	if err != nil {
-		_ = output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to get payload: %v", err), jqFlag)
-		os.Exit(1)
+		return output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to get payload: %v", err), jq)
 	}
 
 	// Validate payload is valid JSON
-	if len(payload) > 0 && !json.Valid(payload) {
-		_ = output.PrintErrorWithMessage(functionName, "payload is not valid JSON", jqFlag)
-		os.Exit(1)
+	if len(payloadBytes) > 0 && !json.Valid(payloadBytes) {
+		return output.PrintErrorWithMessage(functionName, "payload is not valid JSON", jq)
 	}
 
 	// If no payload provided, use empty JSON object
-	if len(payload) == 0 {
-		payload = []byte("{}")
+	if len(payloadBytes) == 0 {
+		payloadBytes = []byte("{}")
 	}
 
 	// Create context with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), timeoutFlag)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	// Create Lambda client
 	client, err := lambda.NewClient(ctx, lambda.Config{
-		Timeout:         timeoutFlag,
-		Verbose:         verboseFlag,
+		Timeout:         timeout,
+		Verbose:         verbose,
 		RoleARN:         viper.GetString("role_arn"),
 		RoleSessionName: viper.GetString("role_session_name"),
 	})
 	if err != nil {
-		_ = output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to create Lambda client: %v", err), jqFlag)
-		os.Exit(1)
+		return output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to create Lambda client: %v", err), jq)
 	}
 
 	// Invoke Lambda
 	var result *lambda.InvokeResult
-	if asyncFlag {
-		result, err = client.InvokeAsync(ctx, functionName, payload)
+	if async {
+		result, err = client.InvokeAsync(ctx, functionName, payloadBytes)
 	} else {
-		result, err = client.InvokeSync(ctx, functionName, payload)
+		result, err = client.InvokeSync(ctx, functionName, payloadBytes)
 	}
 
 	if err != nil {
-		_ = output.PrintErrorWithMessage(functionName, err.Error(), jqFlag)
-		os.Exit(1)
+		return output.PrintErrorWithMessage(functionName, err.Error(), jq)
 	}
 
 	// Print success response with optional jq filtering
@@ -226,9 +187,8 @@ func runInvoke(args []string, payloadFlag string, stdinFlag, asyncFlag bool, tim
 		FunctionARN: functionName,
 	}
 
-	if err := output.PrintWithJQ(resp, jqFlag); err != nil {
-		_ = output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to format output: %v", err), "")
-		os.Exit(1)
+	if err := output.PrintWithJQ(resp, jq); err != nil {
+		return output.PrintErrorWithMessage(functionName, fmt.Sprintf("failed to format output: %v", err), "")
 	}
 
 	return nil

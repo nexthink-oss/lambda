@@ -16,7 +16,7 @@ func TestGetPayload(t *testing.T) {
 		name        string
 		payloadFlag string
 		stdinFlag   bool
-		setupStdin  func() func() // Returns cleanup function
+		setupStdin  func() func()           // Returns cleanup function
 		setupFile   func() (string, func()) // Returns filepath and cleanup
 		want        []byte
 		wantErr     bool
@@ -156,7 +156,7 @@ func TestGetPayloadLargeFile(t *testing.T) {
 	// Create a large JSON array
 	var buf bytes.Buffer
 	buf.WriteString(`{"items":[`)
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		if i > 0 {
 			buf.WriteString(",")
 		}
@@ -178,20 +178,25 @@ func TestNewInvokeCmd(t *testing.T) {
 	// Reset viper for each test
 	viper.Reset()
 
-	cmd := NewInvokeCmd()
+	// Create root command first (which defines persistent flags)
+	rootCmd := NewRootCmd()
+	// Get the invoke subcommand from root's children
+	cmd := rootCmd.Commands()[0]
 
 	// Test command is created
 	require.NotNil(t, cmd)
 	assert.Equal(t, "invoke", cmd.Name())
 
-	// Test command-specific flags exist
-	assert.NotNil(t, cmd.Flags().Lookup("payload"))
-	assert.NotNil(t, cmd.Flags().Lookup("stdin"))
-	assert.NotNil(t, cmd.Flags().Lookup("async"))
-	assert.NotNil(t, cmd.Flags().Lookup("timeout"))
-	assert.NotNil(t, cmd.Flags().Lookup("jq"))
-
-	// Note: verbose, role-arn, and role-session-name are persistent flags on root command
+	// Test flags are inherited from root as persistent flags
+	// They appear in InheritedFlags() since they're defined on the parent
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("payload"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("stdin"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("async"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("timeout"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("jq"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("role-arn"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("role-session-name"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("verbose"))
 
 	// Test command accepts at most 1 arg (function ARN)
 	err := cmd.Args(cmd, []string{"arn:aws:lambda:us-east-1:123456789012:function:test"})

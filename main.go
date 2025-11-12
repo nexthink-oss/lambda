@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/nexthink-oss/lambda/cmd"
@@ -9,7 +8,8 @@ import (
 
 func main() {
 	if err := cmd.NewRootCmd().Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		// Error message already printed to stderr by command handlers
+		// Just exit with non-zero status
 		os.Exit(1)
 	}
 }

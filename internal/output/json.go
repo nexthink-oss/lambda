@@ -24,32 +24,6 @@ func PrintJSON(resp Response) error {
 	return encoder.Encode(resp)
 }
 
-// PrintError outputs an error as JSON
-// Returns the error response that was printed for testing purposes.
-func PrintError(functionARN, errorMsg string) error {
-	resp := Response{
-		Success:     false,
-		Error:       errorMsg,
-		FunctionARN: functionARN,
-	}
-	if err := PrintJSON(resp); err != nil {
-		fmt.Fprintf(os.Stderr, "failed to encode error response: %v\n", err)
-		return err
-	}
-	return fmt.Errorf("%s", errorMsg)
-}
-
-// PrintSuccess outputs a successful response as JSON
-func PrintSuccess(functionARN string, statusCode int, payload []byte) error {
-	resp := Response{
-		Success:     true,
-		StatusCode:  statusCode,
-		Payload:     payload,
-		FunctionARN: functionARN,
-	}
-	return PrintJSON(resp)
-}
-
 // ApplyJQ applies a jq expression to filter JSON output
 func ApplyJQ(data []byte, jqExpr string) ([]byte, error) {
 	if jqExpr == "" {
@@ -63,7 +37,7 @@ func ApplyJQ(data []byte, jqExpr string) ([]byte, error) {
 	}
 
 	// Unmarshal the input JSON
-	var input interface{}
+	var input any
 	if err := json.Unmarshal(data, &input); err != nil {
 		return nil, fmt.Errorf("failed to parse JSON for jq: %w", err)
 	}

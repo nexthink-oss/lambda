@@ -95,7 +95,7 @@ func TestApplyJQ(t *testing.T) {
 			require.NoError(t, err)
 
 			// Normalize JSON for comparison (remove whitespace differences)
-			var gotJSON, wantJSON interface{}
+			var gotJSON, wantJSON any
 			require.NoError(t, json.Unmarshal(got, &gotJSON))
 			require.NoError(t, json.Unmarshal([]byte(tt.want), &wantJSON))
 			assert.Equal(t, wantJSON, gotJSON)
@@ -181,125 +181,6 @@ func TestPrintJSON(t *testing.T) {
 			if tt.resp.StatusCode != 0 {
 				assert.Equal(t, tt.resp.StatusCode, result.StatusCode)
 			}
-		})
-	}
-}
-
-func TestPrintSuccess(t *testing.T) {
-	tests := []struct {
-		name        string
-		functionARN string
-		statusCode  int
-		payload     []byte
-		wantErr     bool
-	}{
-		{
-			name:        "valid success response",
-			functionARN: "arn:aws:lambda:us-east-1:123456789012:function:test",
-			statusCode:  200,
-			payload:     []byte(`{"result":"success"}`),
-			wantErr:     false,
-		},
-		{
-			name:        "async success (202)",
-			functionARN: "arn:aws:lambda:us-east-1:123456789012:function:test",
-			statusCode:  202,
-			payload:     []byte(`{}`),
-			wantErr:     false,
-		},
-		{
-			name:        "empty payload",
-			functionARN: "arn:aws:lambda:us-east-1:123456789012:function:test",
-			statusCode:  200,
-			payload:     []byte(`{}`),
-			wantErr:     false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Capture stdout
-			oldStdout := os.Stdout
-			r, w, _ := os.Pipe()
-			os.Stdout = w
-
-			err := PrintSuccess(tt.functionARN, tt.statusCode, tt.payload)
-
-			// Restore stdout
-			_ = w.Close()
-			os.Stdout = oldStdout
-
-			// Read captured output
-			var buf bytes.Buffer
-			_, _ = io.Copy(&buf, r)
-
-			if tt.wantErr {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-
-			// Verify output structure
-			var result Response
-			require.NoError(t, json.Unmarshal(buf.Bytes(), &result))
-			assert.True(t, result.Success)
-			assert.Equal(t, tt.statusCode, result.StatusCode)
-			assert.Equal(t, tt.functionARN, result.FunctionARN)
-		})
-	}
-}
-
-func TestPrintError(t *testing.T) {
-	tests := []struct {
-		name        string
-		functionARN string
-		errorMsg    string
-	}{
-		{
-			name:        "simple error",
-			functionARN: "arn:aws:lambda:us-east-1:123456789012:function:test",
-			errorMsg:    "Lambda function error",
-		},
-		{
-			name:        "timeout error",
-			functionARN: "arn:aws:lambda:us-east-1:123456789012:function:test",
-			errorMsg:    "context deadline exceeded",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Capture stdout and stderr
-			oldStdout := os.Stdout
-			oldStderr := os.Stderr
-			r, w, _ := os.Pipe()
-			rErr, wErr, _ := os.Pipe()
-			os.Stdout = w
-			os.Stderr = wErr
-
-			err := PrintError(tt.functionARN, tt.errorMsg)
-
-			// Restore stdout and stderr
-			_ = w.Close()
-			_ = wErr.Close()
-			os.Stdout = oldStdout
-			os.Stderr = oldStderr
-
-			// Read captured output
-			var bufOut, bufErr bytes.Buffer
-			_, _ = io.Copy(&bufOut, r)
-			_, _ = io.Copy(&bufErr, rErr)
-
-			// Verify error is returned
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.errorMsg)
-
-			// Verify JSON output to stdout
-			var result Response
-			require.NoError(t, json.Unmarshal(bufOut.Bytes(), &result))
-			assert.False(t, result.Success)
-			assert.Equal(t, tt.errorMsg, result.Error)
-			assert.Equal(t, tt.functionARN, result.FunctionARN)
 		})
 	}
 }
@@ -392,7 +273,7 @@ func TestPrintWithJQ(t *testing.T) {
 			// For jq filters, verify filtered output
 			if tt.want != "" {
 				output := strings.TrimSpace(buf.String())
-				var gotJSON, wantJSON interface{}
+				var gotJSON, wantJSON any
 				require.NoError(t, json.Unmarshal([]byte(output), &gotJSON))
 				require.NoError(t, json.Unmarshal([]byte(tt.want), &wantJSON))
 				assert.Equal(t, wantJSON, gotJSON)

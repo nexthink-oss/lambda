@@ -15,4 +15,4 @@ type LambdaAPI interface {
 }
 
 // Compile-time verification that *lambda.Client implements LambdaAPI
-var _ LambdaAPI = (*lambda.Client)(nil)
+var _ LambdaAPI = &lambda.Client{}

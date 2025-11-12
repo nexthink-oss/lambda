@@ -5,6 +5,7 @@ A simple, idiomatic Go CLI tool for triggering AWS Lambda functions with JSON ou
 ## Features
 
 - **AWS SDK v2**: Uses the standard AWS Go SDK v2 with default credential chain
+- **Chained IAM Role Assumption**: Assume IAM roles for cross-account access and privilege elevation
 - **Synchronous & Asynchronous**: Support for both RequestResponse and Event invocation types
 - **Flexible Payload Input**: Accept JSON payload via flag, file path, or stdin
 - **JSON Output**: All responses (success and errors) formatted as JSON
@@ -43,6 +44,8 @@ The function ARN can be provided as an argument or via the `LAMBDA_FUNCTION_ARN`
 - `--stdin`: Read payload from stdin
 - `--async`: Use asynchronous invocation (Event type, default is RequestResponse)
 - `--timeout <duration>`: Timeout for Lambda invocation (default: 5m)
+- `--role-arn <arn>`: IAM role ARN to assume before invoking Lambda
+- `--role-session-name <name>`: Session name for assumed role (default: `lambda-cli`)
 - `-v, --verbose`: Enable verbose logging (outputs to stderr)
 - `--jq <expression>`: jq expression to filter JSON output (e.g., `.payload`)
 
@@ -53,6 +56,8 @@ All flags can be configured via environment variables:
 | Environment Variable | Description | Example |
 |---------------------|-------------|---------|
 | `LAMBDA_FUNCTION_ARN` | Target Lambda function ARN | `arn:aws:lambda:us-east-1:123456789012:function:my-function` |
+| `LAMBDA_ROLE_ARN` | IAM role ARN to assume | `arn:aws:iam::123456789012:role/LambdaInvoker` |
+| `LAMBDA_ROLE_SESSION_NAME` | Session name for assumed role | `lambda-cli` (default) |
 | `LAMBDA_PAYLOAD` | JSON payload | `'{"key":"value"}'` |
 | `LAMBDA_STDIN` | Read from stdin | `true` or `false` |
 | `LAMBDA_ASYNC` | Async invocation | `true` or `false` |
@@ -141,6 +146,24 @@ If no payload is specified, an empty JSON object `{}` is sent:
 
 ```bash
 lambda arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### Role Assumption for Cross-Account Access
+
+```bash
+# Assume role in different account before invoking
+lambda --role-arn arn:aws:iam::999999999999:role/CrossAccountRole \
+       --payload '{"key":"value"}' \
+       arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### Role Assumption with Environment Variables
+
+```bash
+export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/LambdaInvoker"
+export LAMBDA_ROLE_SESSION_NAME="deployment-script"
+
+lambda arn:aws:lambda:us-east-1:123456789012:function:my-function --payload '{}'
 ```
 
 ### jq Filtering Examples
@@ -295,6 +318,121 @@ lambda --payload '{}' arn:aws:lambda:us-east-1:123456789012:function:my-function
 export AWS_PROFILE=my-profile
 
 lambda --payload '{}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+## IAM Role Assumption
+
+The CLI supports assuming an IAM role before invoking Lambda functions. This is useful for:
+
+- **Cross-account access**: Invoke Lambda functions in different AWS accounts
+- **Temporary privilege elevation**: Assume roles with specific permissions
+- **Least-privilege patterns**: Use minimal base credentials, assume roles as needed
+- **Audit trails**: Session names appear in CloudTrail for accountability
+
+### Requirements
+
+To use role assumption, ensure:
+
+1. **Base credentials** have `sts:AssumeRole` permission for the target role
+2. **Target role** has a trust policy allowing your principal to assume it
+3. **Target role** has `lambda:InvokeFunction` permission for the function
+4. **Role ARN** follows the format: `arn:aws:iam::ACCOUNT_ID:role/ROLE_NAME`
+
+### Configuration
+
+Specify the role via flag or environment variable:
+
+```bash
+# Using flag
+lambda --role-arn arn:aws:iam::123456789012:role/LambdaInvoker \
+       arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Using environment variable
+export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/LambdaInvoker"
+lambda arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Custom session name (appears in CloudTrail)
+lambda --role-arn arn:aws:iam::123456789012:role/LambdaInvoker \
+       --role-session-name "deployment-pipeline" \
+       arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+### How It Works
+
+1. Load default credentials via AWS SDK credential chain
+2. If `--role-arn` is specified, call STS AssumeRole with base credentials
+3. Cache assumed role credentials (automatic by AWS SDK)
+4. Create Lambda client with assumed role credentials
+5. Invoke Lambda function using assumed role permissions
+
+### Examples
+
+#### Cross-Account Lambda Invocation
+
+```bash
+# Invoke function in account 999999999999 from account 111111111111
+lambda --role-arn arn:aws:iam::999999999999:role/CrossAccountLambdaRole \
+       --payload '{"key":"value"}' \
+       arn:aws:lambda:us-east-1:999999999999:function:my-function
+```
+
+#### Temporary Elevated Permissions
+
+```bash
+# Assume admin role for privileged operation
+lambda --role-arn arn:aws:iam::123456789012:role/LambdaAdmin \
+       --payload '{}' \
+       arn:aws:lambda:us-east-1:123456789012:function:admin-function
+```
+
+#### CI/CD Pipeline with Role Assumption
+
+```bash
+# In CI/CD environment with minimal base credentials
+export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/DeploymentRole"
+export LAMBDA_ROLE_SESSION_NAME="github-actions-${GITHUB_RUN_ID}"
+
+lambda arn:aws:lambda:us-east-1:123456789012:function:my-function \
+       --payload '{"env":"production"}'
+```
+
+#### Debug Role Assumption
+
+Use verbose mode to see role assumption details in logs:
+
+```bash
+lambda -v --role-arn arn:aws:iam::123456789012:role/TestRole \
+       arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+### Error Handling
+
+Common errors and solutions:
+
+| Error | Cause | Solution |
+|-------|-------|----------|
+| `Invalid ARN format` | ARN doesn't match `arn:aws:iam::ACCOUNT:role/NAME` | Verify ARN format |
+| `AccessDenied` (STS) | Base credentials lack `sts:AssumeRole` permission | Add `sts:AssumeRole` to base credentials policy |
+| `AccessDenied` (Lambda) | Assumed role lacks `lambda:InvokeFunction` | Add permission to target role |
+| `Not authorized to perform: sts:AssumeRole` | Role trust policy doesn't allow your principal | Update role trust policy |
+
+### Trust Policy Example
+
+The target role needs a trust policy allowing your principal to assume it:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::111111111111:user/deployer"
+      },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
 ```
 
 ## Exit Codes

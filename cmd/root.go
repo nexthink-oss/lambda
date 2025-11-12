@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"time"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -35,20 +37,15 @@ Examples:
   aws-vault exec dev-profile -- lambda my-function`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		// Make invoke the default subcommand when function name/ARN is provided as first arg
-		RunE: func(cmd *cobra.Command, args []string) error {
-			// If no subcommand and args provided, delegate to invoke
-			if len(args) > 0 {
-				invokeCmd := NewInvokeCmd()
-				invokeCmd.SetArgs(args)
-				return invokeCmd.Execute()
-			}
-			// Otherwise show help
-			return cmd.Help()
-		},
+		RunE:          runInvoke,
 	}
 
-	// Add persistent flags (available to all subcommands)
+	// Add persistent flags (available to all subcommands and root shortcut)
+	cmd.PersistentFlags().String("payload", "", "JSON payload to send to Lambda (can be inline JSON or path to file)")
+	cmd.PersistentFlags().Bool("stdin", false, "Read payload from stdin")
+	cmd.PersistentFlags().Bool("async", false, "Use asynchronous invocation (Event type)")
+	cmd.PersistentFlags().Duration("timeout", 5*time.Minute, "Timeout for Lambda invocation")
+	cmd.PersistentFlags().String("jq", "", "jq expression to filter JSON output (e.g., '.payload')")
 	cmd.PersistentFlags().String("role-arn", "", "IAM role ARN to assume before invoking Lambda")
 	cmd.PersistentFlags().String("role-session-name", "lambda-cli", "Session name for assumed role (appears in CloudTrail)")
 	cmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose logging")
@@ -58,7 +55,12 @@ Examples:
 	viper.AutomaticEnv()
 	_ = viper.BindEnv("function_arn", "LAMBDA_FUNCTION_ARN")
 
-	// Bind persistent flags to Viper
+	// Bind all persistent flags to Viper
+	_ = viper.BindPFlag("payload", cmd.PersistentFlags().Lookup("payload"))
+	_ = viper.BindPFlag("stdin", cmd.PersistentFlags().Lookup("stdin"))
+	_ = viper.BindPFlag("async", cmd.PersistentFlags().Lookup("async"))
+	_ = viper.BindPFlag("timeout", cmd.PersistentFlags().Lookup("timeout"))
+	_ = viper.BindPFlag("jq", cmd.PersistentFlags().Lookup("jq"))
 	_ = viper.BindPFlag("role_arn", cmd.PersistentFlags().Lookup("role-arn"))
 	_ = viper.BindPFlag("role_session_name", cmd.PersistentFlags().Lookup("role-session-name"))
 	_ = viper.BindPFlag("verbose", cmd.PersistentFlags().Lookup("verbose"))

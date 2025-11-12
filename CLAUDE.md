@@ -216,7 +216,7 @@ User Input (Flags/Env Vars) → Viper Config → Validation (incl. jq) → getPa
 
 ### Key Design Decisions
 
-**Input Flexibility**: `getPayload()` in `cmd/root.go` handles three mutually-exclusive input methods:
+**Input Flexibility**: `getPayload()` in `cmd/invoke.go` handles three mutually-exclusive input methods:
 
 - `--payload` flag: inline JSON or file path (auto-detected via `os.Stat()`)
 - `--stdin` flag: reads from stdin
