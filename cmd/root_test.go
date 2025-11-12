@@ -58,7 +58,9 @@ func TestRootCmdPersistentFlags(t *testing.T) {
 		{"jq", ""},
 		{"role-arn", ""},
 		{"role-session-name", "lambda-cli"},
-		{"verbose", "false"},
+		{"verbosity", "0"},     // Count flag defaults to 0
+		{"quiet", "false"},     // New quiet flag
+		{"log-format", "text"}, // New log format flag
 	}
 
 	for _, tt := range tests {
@@ -79,7 +81,7 @@ func TestRootCmdFlagsInheritedByInvoke(t *testing.T) {
 	// Test that invoke command inherits all persistent flags from root
 	flags := []string{
 		"payload", "stdin", "async", "timeout", "jq",
-		"role-arn", "role-session-name", "verbose",
+		"role-arn", "role-session-name", "verbosity", "quiet", "log-format",
 	}
 
 	for _, flagName := range flags {

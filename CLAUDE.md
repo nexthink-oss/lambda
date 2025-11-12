@@ -89,6 +89,64 @@ The tool validates role ARN format before making STS calls. ARN must match patte
 - AssumeRole failure: STS error on first Lambda invocation attempt
 - Missing permissions: AccessDenied from STS or Lambda service
 
+### Logging and Verbosity
+
+The tool uses Go's structured logging (`log/slog`) with configurable verbosity levels.
+
+**Verbosity Control:**
+
+- No flags (default): WARN level - only warnings and errors
+- `-v` or `--verbosity` (once): INFO level - operational information
+- `-vv` or `--verbosity` (twice or more): DEBUG level - detailed debugging including AWS SDK calls
+- `-q` or `--quiet`: ERROR level only - silence all non-error output
+
+**Log Format:**
+
+- `--log-format text` (default): Human-readable text output to stderr
+- `--log-format json`: Structured JSON output to stderr for log aggregation
+
+**Environment Variables:**
+
+- `LAMBDA_VERBOSITY`: Set to count for verbosity (e.g., "1" for INFO, "2" for DEBUG)
+- `LAMBDA_QUIET`: Set to "true" for error-only logging
+- `LAMBDA_LOG_FORMAT`: Set to "text" or "json"
+
+**Implementation Details:**
+
+- Logger initialized in `PersistentPreRun` on root command
+- Stored in context using `contextKey` pattern for subcommand access
+- AWS SDK logging automatically enabled at DEBUG level (`-vv`)
+- All logs output to stderr, JSON responses to stdout (separation of concerns)
+
+**Log Level Resolution Priority:**
+
+1. `--quiet` flag (ERROR only) - highest priority
+2. `--verbosity` count (WARN → INFO → DEBUG)
+3. Default (WARN) if no flags specified
+
+**Examples:**
+
+```bash
+# Default warning level
+./lambda my-function
+
+# Info level - see invocation events
+./lambda -v my-function
+
+# Debug level - see AWS SDK requests/responses
+./lambda -vv my-function
+
+# Quiet mode - errors only
+./lambda -q my-function
+
+# JSON structured logging
+./lambda -v my-function --log-format json
+
+# Via environment
+export LAMBDA_VERBOSITY=2
+./lambda my-function  # Debug level
+```
+
 ## Essential Commands
 
 ### Build and Run
@@ -178,10 +236,16 @@ export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/LambdaRole"
 ### Four-Layer Design
 
 1. **CLI Layer (`cmd/`)**
-   - **Root Command** (`cmd/root.go`): Entry point with default subcommand routing
+   - **Root Command** (`cmd/root.go`): Entry point with default subcommand routing and logger initialization
+     - Defines persistent flags for all subcommands (verbosity, quiet, log-format, etc.)
+     - `PersistentPreRun` initializes slog logger based on verbosity flags
+     - Logger stored in context for subcommand access via `getLogger(cmd)`
+     - Helper functions: `resolveLogLevel()`, `createLogger()`, `getLogger()`
+     - Uses local logger variables with `logger.With()` for DRY structured logging
    - **Invoke Subcommand** (`cmd/invoke.go`): Lambda invocation functionality
-     - Cobra command definition with all flags
+     - Cobra command definition inheriting persistent flags from root
      - Viper configuration management: flags > env vars > defaults
+     - Retrieves logger from context for use in Lambda client
      - Function identifier can be from args or `LAMBDA_FUNCTION_ARN` env var
      - Supports function names, qualified names, partial ARNs, and full ARNs
      - Input validation and payload retrieval from multiple sources (inline, file, stdin)
@@ -196,9 +260,13 @@ export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/LambdaRole"
    - Priority: CLI flags > Environment variables > Defaults
 
 3. **AWS Client Layer (`internal/lambda/client.go`)**
-   - Wraps AWS SDK v2 Lambda client
+   - Wraps AWS SDK v2 Lambda client with structured logging
    - Implements two invocation strategies: `InvokeSync()` (RequestResponse) and `InvokeAsync()` (Event)
    - Handles AWS credential chain via `config.LoadDefaultConfig()`
+   - Uses slog for structured logging with context (function ARN, status codes, etc.)
+   - Employs local logger variables with `logger.With()` for DRY code and efficient context propagation
+   - Automatically enables AWS SDK debug logging when logger at DEBUG level
+   - Provides `newAWSLogger()` adapter to bridge slog with AWS SDK's smithy-go logging
    - Returns normalized `InvokeResult` struct abstracting AWS response details
 
 4. **Output Layer (`internal/output/json.go`)**
@@ -243,7 +311,9 @@ User Input (Flags/Env Vars) → Viper Config → Validation (incl. jq) → getPa
 ### AWS SDK v2 Patterns
 
 - Use `config.LoadDefaultConfig(ctx, options...)` with functional options
-- Enable verbose logging: `config.WithClientLogMode(aws.LogRequestWithBody|aws.LogResponseWithBody)`
+- Enable SDK logging conditionally: Check `logger.Enabled(ctx, slog.LevelDebug)` before adding logging options
+- When debug enabled: `config.WithClientLogMode(aws.LogRequestWithBody|aws.LogResponseWithBody)` and `config.WithLogger()`
+- Bridge slog to AWS SDK: Create adapter implementing `smithy-go/logging.LoggerFunc`
 - Use AWS helpers: `aws.String()` for pointer conversion
 - Check `output.FunctionError` field separately from HTTP status codes
 - Function names are automatically resolved by AWS Lambda API:
@@ -267,17 +337,35 @@ User Input (Flags/Env Vars) → Viper Config → Validation (incl. jq) → getPa
 ### Stdout/Stderr Separation
 
 - All JSON output → stdout (machine-readable)
-- Verbose logs → stderr (debugging only, enabled with `-v`)
-- Disable standard log output unless `--verbose` flag is set
+- All logs → stderr (controlled by verbosity flags: `-v`, `-vv`, `-q`)
+- Structured logging uses slog with text or JSON format
+- Log levels: ERROR (quiet), WARN (default), INFO (-v), DEBUG (-vv)
 
 ## Testing Approach
 
-The codebase is designed for testability but currently has no test files. When adding tests:
+The codebase uses table-driven tests with mock implementations:
 
-1. **Unit Tests**: Focus on `getPayload()`, JSON formatting functions, and input validation
-2. **Mock AWS Client**: Create interface for `InvokeSync`/`InvokeAsync` to enable mocking
-3. **Table-Driven Tests**: Use Go's table-driven test pattern for multiple scenarios
-4. **Integration Tests**: Test against actual Lambda functions (requires AWS credentials in CI)
+1. **Unit Tests**:
+   - `cmd/root_test.go`: Tests command structure, flag definitions, and inheritance
+   - `cmd/invoke_test.go`: Tests invocation logic (when implemented)
+   - `internal/lambda/client_test.go`: Tests Lambda client with mock AWS API
+   - `internal/output/json_test.go`: Tests JSON formatting and jq filtering
+
+2. **Mock AWS Client**:
+   - `MockLambdaAPI` interface implementation for testing without AWS calls
+   - Mock functions injected via `NewClientWithAPI()` test constructor
+   - Tests verify invocation types (RequestResponse vs Event)
+
+3. **Logger in Tests**:
+   - Helper function `testLogger(level)` creates test loggers
+   - All test configs must include `Logger: testLogger(slog.LevelWarn)` or appropriate level
+   - Never create `Config{}` with nil logger - causes nil pointer panics
+
+4. **Table-Driven Tests**:
+   - All test files use Go's table-driven pattern for comprehensive scenario coverage
+   - Test cases include success paths, error conditions, edge cases, and boundary conditions
+
+5. **Integration Tests**: Manual testing against actual Lambda functions (see Manual Testing section)
 
 ## Common Modification Scenarios
 

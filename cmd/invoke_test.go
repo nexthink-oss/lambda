@@ -196,7 +196,7 @@ func TestNewInvokeCmd(t *testing.T) {
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("jq"))
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("role-arn"))
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("role-session-name"))
-	assert.NotNil(t, cmd.InheritedFlags().Lookup("verbose"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("verbosity"))
 
 	// Test command accepts at most 1 arg (function ARN)
 	err := cmd.Args(cmd, []string{"arn:aws:lambda:us-east-1:123456789012:function:test"})

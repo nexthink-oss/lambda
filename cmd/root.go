@@ -1,11 +1,19 @@
 package cmd
 
 import (
+	"context"
+	"log/slog"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
+
+// contextKey is used for storing values in context
+type contextKey string
+
+const loggerKey contextKey = "logger"
 
 // NewRootCmd creates and returns the root cobra command
 func NewRootCmd() *cobra.Command {
@@ -37,10 +45,21 @@ Examples:
   aws-vault exec dev-profile -- lambda my-function`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		RunE:          runInvoke,
+
+		// Initialize logger before any command runs
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			logger := createLogger()
+			ctx := context.WithValue(cmd.Context(), loggerKey, logger)
+			cmd.SetContext(ctx)
+		},
+
+		RunE: runInvoke,
 	}
 
 	// Add persistent flags (available to all subcommands and root shortcut)
+	var verbosityCount int
+	cmd.PersistentFlags().CountVarP(&verbosityCount, "verbosity", "v", "Increase verbosity (-v=info, -vv=debug)")
+	cmd.PersistentFlags().BoolP("quiet", "q", false, "Quiet mode (errors only)")
 	cmd.PersistentFlags().String("payload", "", "JSON payload to send to Lambda (can be inline JSON or path to file)")
 	cmd.PersistentFlags().Bool("stdin", false, "Read payload from stdin")
 	cmd.PersistentFlags().Bool("async", false, "Use asynchronous invocation (Event type)")
@@ -48,7 +67,7 @@ Examples:
 	cmd.PersistentFlags().String("jq", "", "jq expression to filter JSON output (e.g., '.payload')")
 	cmd.PersistentFlags().String("role-arn", "", "IAM role ARN to assume before invoking Lambda")
 	cmd.PersistentFlags().String("role-session-name", "lambda-cli", "Session name for assumed role (appears in CloudTrail)")
-	cmd.PersistentFlags().BoolP("verbose", "v", false, "Enable verbose logging")
+	cmd.PersistentFlags().String("log-format", "text", "Log format (text, json)")
 
 	// Configure Viper
 	viper.SetEnvPrefix("LAMBDA")
@@ -63,10 +82,62 @@ Examples:
 	_ = viper.BindPFlag("jq", cmd.PersistentFlags().Lookup("jq"))
 	_ = viper.BindPFlag("role_arn", cmd.PersistentFlags().Lookup("role-arn"))
 	_ = viper.BindPFlag("role_session_name", cmd.PersistentFlags().Lookup("role-session-name"))
-	_ = viper.BindPFlag("verbose", cmd.PersistentFlags().Lookup("verbose"))
+	_ = viper.BindPFlag("verbosity", cmd.PersistentFlags().Lookup("verbosity"))
+	_ = viper.BindPFlag("quiet", cmd.PersistentFlags().Lookup("quiet"))
+	_ = viper.BindPFlag("log_format", cmd.PersistentFlags().Lookup("log-format"))
 
 	// Add subcommands
 	cmd.AddCommand(NewInvokeCmd())
 
 	return cmd
+}
+
+// resolveLogLevel determines the log level based on flags and environment variables
+func resolveLogLevel() slog.Level {
+	// Quiet takes precedence
+	if viper.GetBool("quiet") {
+		return slog.LevelError
+	}
+
+	// Map verbosity count to log level
+	count := viper.GetInt("verbosity")
+	switch {
+	case count >= 2:
+		return slog.LevelDebug
+	case count == 1:
+		return slog.LevelInfo
+	default:
+		return slog.LevelWarn
+	}
+}
+
+// createLogger creates a new slog logger based on configuration
+func createLogger() *slog.Logger {
+	level := resolveLogLevel()
+	opts := &slog.HandlerOptions{
+		Level: level,
+	}
+
+	format := viper.GetString("log_format")
+	var handler slog.Handler
+	switch format {
+	case "json":
+		handler = slog.NewJSONHandler(os.Stderr, opts)
+	default:
+		handler = slog.NewTextHandler(os.Stderr, opts)
+	}
+
+	return slog.New(handler)
+}
+
+// getLogger retrieves the logger from the command context
+func getLogger(cmd *cobra.Command) *slog.Logger {
+	ctx := cmd.Context()
+	if logger, ok := ctx.Value(loggerKey).(*slog.Logger); ok {
+		return logger
+	}
+	// Fallback: create a default logger if not in context
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: slog.LevelWarn,
+	}))
 }

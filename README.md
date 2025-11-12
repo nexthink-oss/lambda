@@ -11,7 +11,8 @@ A simple, idiomatic Go CLI tool for triggering AWS Lambda functions with JSON ou
 - **JSON Output**: All responses (success and errors) formatted as JSON
 - **Environment Variable Configuration**: Configure all options via environment variables
 - **jq Filtering**: Filter JSON output using jq expressions
-- **Configuration Options**: Custom timeout and verbose logging
+- **Structured Logging**: Configurable log levels with slog (WARN, INFO, DEBUG) and formats (text, JSON)
+- **Configuration Options**: Custom timeout and multi-level verbosity
 - **Idiomatic Go**: Built with Cobra CLI framework following Go best practices
 
 ## Installation
@@ -46,7 +47,9 @@ The function ARN can be provided as an argument or via the `LAMBDA_FUNCTION_ARN`
 - `--timeout <duration>`: Timeout for Lambda invocation (default: 5m)
 - `--role-arn <arn>`: IAM role ARN to assume before invoking Lambda
 - `--role-session-name <name>`: Session name for assumed role (default: `lambda-cli`)
-- `-v, --verbose`: Enable verbose logging (outputs to stderr)
+- `-v, --verbosity`: Increase logging verbosity (repeatable: `-v` for INFO, `-vv` for DEBUG)
+- `-q, --quiet`: Quiet mode - only show errors
+- `--log-format <format>`: Log format: `text` (default) or `json`
 - `--jq <expression>`: jq expression to filter JSON output (e.g., `.payload`)
 
 ### Environment Variables
@@ -62,7 +65,9 @@ All flags can be configured via environment variables:
 | `LAMBDA_STDIN` | Read from stdin | `true` or `false` |
 | `LAMBDA_ASYNC` | Async invocation | `true` or `false` |
 | `LAMBDA_TIMEOUT` | Timeout duration | `5m`, `30s`, etc. |
-| `LAMBDA_VERBOSE` | Verbose logging | `true` or `false` |
+| `LAMBDA_VERBOSITY` | Verbosity level | `0` (warn), `1` (info), `2` (debug) |
+| `LAMBDA_QUIET` | Quiet mode (errors only) | `true` or `false` |
+| `LAMBDA_LOG_FORMAT` | Log output format | `text` (default) or `json` |
 | `LAMBDA_JQ` | jq filter expression | `.payload`, `.status_code`, etc. |
 
 **Priority**: Command-line flags > Environment variables > Defaults
@@ -126,13 +131,26 @@ lambda --stdin arn:aws:lambda:us-east-1:123456789012:function:my-function <<EOF
 EOF
 ```
 
-#### Enable Verbose Logging
+#### Logging Levels
 
 ```bash
-lambda --verbose --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+# Default: WARN level (warnings and errors only)
+lambda --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# INFO level: operational information
+lambda -v --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# DEBUG level: detailed debugging including AWS SDK calls
+lambda -vv --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Quiet mode: errors only
+lambda -q --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# JSON structured logging
+lambda -v --log-format json --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
 ```
 
-Verbose output goes to stderr, JSON response to stdout.
+All logs go to stderr, JSON response to stdout.
 
 #### Custom Timeout
 
@@ -230,7 +248,7 @@ lambda
 
 ```bash
 export LAMBDA_FUNCTION_ARN="arn:aws:lambda:us-east-1:123456789012:function:my-function"
-export LAMBDA_VERBOSE=true
+export LAMBDA_VERBOSITY=1
 
 # Override payload via flag
 lambda --payload '{"override":"data"}'

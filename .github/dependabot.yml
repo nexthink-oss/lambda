@@ -12,8 +12,7 @@ updates:
     schedule:
       interval: "weekly"
     groups:
-      "aws-sdk-go-v2":
+      "aws":
         patterns:
-          - "github.com/aws/aws-sdk-go-v2"
-          - "github.com/aws/aws-sdk-go-v2/*"
+          - "github.com/aws/*"
     open-pull-requests-limit: 0 # Security only

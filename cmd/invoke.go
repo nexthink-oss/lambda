@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"os"
 
 	"github.com/nexthink-oss/lambda/internal/lambda"
@@ -120,20 +119,15 @@ func runInvoke(cmd *cobra.Command, args []string) error {
 	async := viper.GetBool("async")
 	timeout := viper.GetDuration("timeout")
 	jq := viper.GetString("jq")
-	verbose := viper.GetBool("verbose")
+
+	// Get logger from context (initialized in PersistentPreRun)
+	logger := getLogger(cmd)
 
 	// Validate jq expression early
 	if jq != "" {
 		if _, err := output.ApplyJQ([]byte("{}"), jq); err != nil {
 			return output.PrintErrorWithMessage(functionName, fmt.Sprintf("invalid jq expression: %v", err), "")
 		}
-	}
-
-	// Configure logging
-	if !verbose {
-		log.SetOutput(io.Discard)
-	} else {
-		log.SetOutput(os.Stderr)
 	}
 
 	// Get payload
@@ -156,10 +150,10 @@ func runInvoke(cmd *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	// Create Lambda client
+	// Create Lambda client with logger from context
 	client, err := lambda.NewClient(ctx, lambda.Config{
 		Timeout:         timeout,
-		Verbose:         verbose,
+		Logger:          logger,
 		RoleARN:         viper.GetString("role_arn"),
 		RoleSessionName: viper.GetString("role_session_name"),
 	})

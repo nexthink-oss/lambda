@@ -3,7 +3,7 @@ package lambda
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/lambda/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go/logging"
 )
 
 const (
@@ -24,23 +25,16 @@ const (
 
 // Client wraps the AWS Lambda client with additional configuration
 type Client struct {
-	svc     LambdaAPI
-	verbose bool
-}
-
-// logf logs a formatted message if verbose mode is enabled
-func (c *Client) logf(format string, v ...any) {
-	if c.verbose {
-		log.Printf(format, v...)
-	}
+	svc    LambdaAPI
+	logger *slog.Logger
 }
 
 // Config holds configuration for the Lambda client
 type Config struct {
 	Timeout         time.Duration
-	Verbose         bool
-	RoleARN         string // IAM role ARN to assume before invoking Lambda
-	RoleSessionName string // Session name for assumed role (appears in CloudTrail)
+	Logger          *slog.Logger // Required logger from context
+	RoleARN         string       // IAM role ARN to assume before invoking Lambda
+	RoleSessionName string       // Session name for assumed role (appears in CloudTrail)
 }
 
 // InvokeResult represents the result of a Lambda invocation
@@ -49,13 +43,27 @@ type InvokeResult struct {
 	Payload    []byte // Raw JSON response payload from Lambda function
 }
 
+// newAWSLogger creates an adapter that wraps slog for AWS SDK logging
+func newAWSLogger(logger *slog.Logger) logging.LoggerFunc {
+	return logging.LoggerFunc(func(classification logging.Classification, format string, v ...any) {
+		msg := fmt.Sprintf(format, v...)
+		logger.Debug(msg,
+			slog.String("source", "aws-sdk"),
+			slog.String("classification", string(classification)),
+		)
+	})
+}
+
 // NewClient creates a new Lambda client with the specified configuration
 func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 	var opts []func(*config.LoadOptions) error
 
-	// Enable SDK logging if verbose mode is on
-	if cfg.Verbose {
-		opts = append(opts, config.WithClientLogMode(aws.LogRequestWithBody|aws.LogResponseWithBody))
+	// Enable SDK logging if debug level enabled
+	if cfg.Logger.Enabled(ctx, slog.LevelDebug) {
+		opts = append(opts,
+			config.WithClientLogMode(aws.LogRequestWithBody|aws.LogResponseWithBody),
+			config.WithLogger(newAWSLogger(cfg.Logger)),
+		)
 	}
 
 	// Load AWS configuration using default credential chain
@@ -84,32 +92,37 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 		// Replace config credentials with cached assumed role credentials
 		awsCfg.Credentials = aws.NewCredentialsCache(roleProvider)
 
-		if cfg.Verbose {
-			log.Printf("Assuming IAM role: %s (session: %s)", cfg.RoleARN, cfg.RoleSessionName)
-		}
+		cfg.Logger.Info("assuming IAM role",
+			slog.String("role_arn", cfg.RoleARN),
+			slog.String("session_name", cfg.RoleSessionName),
+		)
 	}
 
-	client := &Client{
-		svc:     lambda.NewFromConfig(awsCfg),
-		verbose: cfg.Verbose,
-	}
-
-	return client, nil
+	return &Client{
+		svc:    lambda.NewFromConfig(awsCfg),
+		logger: cfg.Logger,
+	}, nil
 }
 
 // NewClientWithAPI creates a new Lambda client with a custom LambdaAPI implementation.
 // This function is primarily used for testing with mock implementations.
 func NewClientWithAPI(svc LambdaAPI, cfg Config) *Client {
 	return &Client{
-		svc:     svc,
-		verbose: cfg.Verbose,
+		svc:    svc,
+		logger: cfg.Logger,
 	}
 }
 
 // InvokeSync invokes a Lambda function synchronously (RequestResponse)
 func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []byte) (*InvokeResult, error) {
-	c.logf("Invoking Lambda synchronously: %s", functionARN)
-	c.logf("Payload: %s", string(payload))
+	logger := c.logger.With(slog.String("function", functionARN))
+
+	logger.Info("invoking Lambda function",
+		slog.String("invocation_type", "sync"),
+	)
+	logger.Debug("request details",
+		slog.Int("payload_bytes", len(payload)),
+	)
 
 	input := &lambda.InvokeInput{
 		FunctionName:   aws.String(functionARN),
@@ -122,13 +135,16 @@ func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []b
 		return nil, fmt.Errorf("failed to invoke Lambda: %w", err)
 	}
 
-	c.logf("Lambda StatusCode: %d", output.StatusCode)
-	if output.FunctionError != nil {
-		c.logf("Lambda FunctionError: %s", *output.FunctionError)
-	}
+	logger.Debug("Lambda response received",
+		slog.Int("status_code", int(output.StatusCode)),
+	)
 
 	// Check for function errors
 	if output.FunctionError != nil {
+		logger.Warn("Lambda function error",
+			slog.String("error_type", *output.FunctionError),
+			slog.Int("status_code", int(output.StatusCode)),
+		)
 		return &InvokeResult{
 			StatusCode: int(output.StatusCode),
 			Payload:    output.Payload,
@@ -143,8 +159,14 @@ func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []b
 
 // InvokeAsync invokes a Lambda function asynchronously (Event)
 func (c *Client) InvokeAsync(ctx context.Context, functionARN string, payload []byte) (*InvokeResult, error) {
-	c.logf("Invoking Lambda asynchronously: %s", functionARN)
-	c.logf("Payload: %s", string(payload))
+	logger := c.logger.With(slog.String("function", functionARN))
+
+	logger.Info("invoking Lambda function",
+		slog.String("invocation_type", "async"),
+	)
+	logger.Debug("request details",
+		slog.Int("payload_bytes", len(payload)),
+	)
 
 	input := &lambda.InvokeInput{
 		FunctionName:   aws.String(functionARN),
@@ -157,7 +179,9 @@ func (c *Client) InvokeAsync(ctx context.Context, functionARN string, payload []
 		return nil, fmt.Errorf("failed to invoke Lambda asynchronously: %w", err)
 	}
 
-	c.logf("Lambda StatusCode: %d", output.StatusCode)
+	logger.Debug("Lambda response received",
+		slog.Int("status_code", int(output.StatusCode)),
+	)
 
 	// For async invocations, StatusCode 202 indicates successful queuing
 	return &InvokeResult{

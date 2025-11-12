@@ -3,6 +3,8 @@ package lambda
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"os"
 	"testing"
 	"time"
 
@@ -12,37 +14,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// testLogger creates a logger for testing
+func testLogger(level slog.Level) *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
+		Level: level,
+	}))
+}
+
 func TestNewClientWithAPI(t *testing.T) {
 	tests := []struct {
-		name    string
-		cfg     Config
-		verbose bool
+		name     string
+		logLevel slog.Level
 	}{
 		{
-			name: "create client with verbose enabled",
-			cfg: Config{
-				Timeout: 30 * time.Second,
-				Verbose: true,
-			},
-			verbose: true,
+			name:     "create client with debug logger",
+			logLevel: slog.LevelDebug,
 		},
 		{
-			name: "create client with verbose disabled",
-			cfg: Config{
-				Timeout: 30 * time.Second,
-				Verbose: false,
-			},
-			verbose: false,
+			name:     "create client with warn logger",
+			logLevel: slog.LevelWarn,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mockAPI := &MockLambdaAPI{}
-			client := NewClientWithAPI(mockAPI, tt.cfg)
+			logger := testLogger(tt.logLevel)
+			client := NewClientWithAPI(mockAPI, Config{
+				Timeout: 30 * time.Second,
+				Logger:  logger,
+			})
 
 			require.NotNil(t, client)
-			assert.Equal(t, tt.verbose, client.verbose)
+			assert.NotNil(t, client.logger)
 			assert.Equal(t, mockAPI, client.svc)
 		})
 	}
@@ -167,7 +171,7 @@ func TestInvokeSync(t *testing.T) {
 				},
 			}
 
-			client := NewClientWithAPI(mockAPI, Config{Verbose: false})
+			client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelWarn)})
 			ctx := context.Background()
 
 			result, err := client.InvokeSync(ctx, tt.functionARN, tt.payload)
@@ -203,7 +207,7 @@ func TestInvokeSyncWithVerbose(t *testing.T) {
 	}
 
 	// Test with verbose enabled (should not panic or error)
-	client := NewClientWithAPI(mockAPI, Config{Verbose: true})
+	client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelDebug)})
 	ctx := context.Background()
 
 	result, err := client.InvokeSync(ctx, "arn:aws:lambda:us-east-1:123456789012:function:test", []byte(`{}`))
@@ -256,7 +260,7 @@ func TestInvokeSyncWithContext(t *testing.T) {
 				},
 			}
 
-			client := NewClientWithAPI(mockAPI, Config{})
+			client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelWarn)})
 			ctx, cancel := tt.setupCtx()
 			defer cancel()
 
@@ -353,7 +357,7 @@ func TestInvokeAsync(t *testing.T) {
 				},
 			}
 
-			client := NewClientWithAPI(mockAPI, Config{Verbose: false})
+			client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelWarn)})
 			ctx := context.Background()
 
 			result, err := client.InvokeAsync(ctx, tt.functionARN, tt.payload)
@@ -383,7 +387,7 @@ func TestInvokeAsyncWithVerbose(t *testing.T) {
 	}
 
 	// Test with verbose enabled
-	client := NewClientWithAPI(mockAPI, Config{Verbose: true})
+	client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelDebug)})
 	ctx := context.Background()
 
 	result, err := client.InvokeAsync(ctx, "arn:aws:lambda:us-east-1:123456789012:function:test", []byte(`{}`))
@@ -410,7 +414,7 @@ func TestInvokeSyncVsAsync(t *testing.T) {
 		},
 	}
 
-	client := NewClientWithAPI(mockAPI, Config{})
+	client := NewClientWithAPI(mockAPI, Config{Logger: testLogger(slog.LevelWarn)})
 	ctx := context.Background()
 	functionARN := "arn:aws:lambda:us-east-1:123456789012:function:test"
 	payload := []byte(`{}`)
