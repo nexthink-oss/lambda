@@ -50,6 +50,7 @@ The function ARN can be provided as an argument or via the `LAMBDA_FUNCTION_ARN`
 - `-v, --verbosity`: Increase logging verbosity (repeatable: `-v` for INFO, `-vv` for DEBUG)
 - `-q, --quiet`: Quiet mode - only show errors
 - `--log-format <format>`: Log format: `text` (default) or `json`
+- `--log-file <path>`: Write logs to file instead of stderr (appends to existing file)
 - `--jq <expression>`: jq expression to filter JSON output (e.g., `.payload`)
 
 ### Environment Variables
@@ -68,6 +69,7 @@ All flags can be configured via environment variables:
 | `LAMBDA_VERBOSITY` | Verbosity level | `0` (warn), `1` (info), `2` (debug) |
 | `LAMBDA_QUIET` | Quiet mode (errors only) | `true` or `false` |
 | `LAMBDA_LOG_FORMAT` | Log output format | `text` (default) or `json` |
+| `LAMBDA_LOG_FILE` | Log file path | `/path/to/log/file.log` |
 | `LAMBDA_JQ` | jq filter expression | `.payload`, `.status_code`, etc. |
 
 **Priority**: Command-line flags > Environment variables > Defaults
@@ -148,9 +150,18 @@ lambda -q --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:functi
 
 # JSON structured logging
 lambda -v --log-format json --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Write logs to file (appends to existing file)
+lambda -v --log-file=/tmp/lambda.log --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# JSON logs to file
+lambda -vv --log-file=/tmp/lambda.log --log-format=json --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Tee behavior (logs to both file and stderr) using shell redirection
+lambda -v --payload '{"test":true}' arn:aws:lambda:us-east-1:123456789012:function:my-function 2>&1 | tee lambda.log
 ```
 
-All logs go to stderr, JSON response to stdout.
+By default, all logs go to stderr and JSON responses to stdout. With `--log-file`, logs are redirected to the specified file (appending to existing content).
 
 #### Custom Timeout
 

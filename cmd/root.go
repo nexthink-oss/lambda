@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -14,6 +16,9 @@ import (
 type contextKey string
 
 const loggerKey contextKey = "logger"
+
+// logFileHandle stores the open log file handle for the program's lifetime
+var logFileHandle *os.File
 
 // NewRootCmd creates and returns the root cobra command
 func NewRootCmd() *cobra.Command {
@@ -48,7 +53,14 @@ Examples:
 
 		// Initialize logger before any command runs
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
-			logger := createLogger()
+			logger, err := createLogger()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			if logFileHandle != nil {
+				defer logFileHandle.Close()
+			}
 			ctx := context.WithValue(cmd.Context(), loggerKey, logger)
 			cmd.SetContext(ctx)
 		},
@@ -68,6 +80,7 @@ Examples:
 	cmd.PersistentFlags().String("role-arn", "", "IAM role ARN to assume before invoking Lambda")
 	cmd.PersistentFlags().String("role-session-name", "lambda-cli", "Session name for assumed role (appears in CloudTrail)")
 	cmd.PersistentFlags().String("log-format", "text", "Log format (text, json)")
+	cmd.PersistentFlags().String("log-file", "", "Write logs to file instead of stderr")
 
 	// Configure Viper
 	viper.SetEnvPrefix("LAMBDA")
@@ -85,6 +98,7 @@ Examples:
 	_ = viper.BindPFlag("verbosity", cmd.PersistentFlags().Lookup("verbosity"))
 	_ = viper.BindPFlag("quiet", cmd.PersistentFlags().Lookup("quiet"))
 	_ = viper.BindPFlag("log_format", cmd.PersistentFlags().Lookup("log-format"))
+	_ = viper.BindPFlag("log_file", cmd.PersistentFlags().Lookup("log-file"))
 
 	// Add subcommands
 	cmd.AddCommand(NewInvokeCmd())
@@ -112,22 +126,35 @@ func resolveLogLevel() slog.Level {
 }
 
 // createLogger creates a new slog logger based on configuration
-func createLogger() *slog.Logger {
+func createLogger() (*slog.Logger, error) {
 	level := resolveLogLevel()
 	opts := &slog.HandlerOptions{
 		Level: level,
 	}
 
+	// Determine output writer (stderr or file)
+	var writer io.Writer = os.Stderr
+
+	if logFile := viper.GetString("log_file"); logFile != "" {
+		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+		if err != nil {
+			return nil, fmt.Errorf("failed to open log file %s: %w", logFile, err)
+		}
+		logFileHandle = file  // Store for program lifetime
+		writer = file
+	}
+
+	// Apply log format to the selected writer
 	format := viper.GetString("log_format")
 	var handler slog.Handler
 	switch format {
 	case "json":
-		handler = slog.NewJSONHandler(os.Stderr, opts)
+		handler = slog.NewJSONHandler(writer, opts)
 	default:
-		handler = slog.NewTextHandler(os.Stderr, opts)
+		handler = slog.NewTextHandler(writer, opts)
 	}
 
-	return slog.New(handler)
+	return slog.New(handler), nil
 }
 
 // getLogger retrieves the logger from the command context

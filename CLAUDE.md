@@ -110,13 +110,16 @@ The tool uses Go's structured logging (`log/slog`) with configurable verbosity l
 - `LAMBDA_VERBOSITY`: Set to count for verbosity (e.g., "1" for INFO, "2" for DEBUG)
 - `LAMBDA_QUIET`: Set to "true" for error-only logging
 - `LAMBDA_LOG_FORMAT`: Set to "text" or "json"
+- `LAMBDA_LOG_FILE`: Set to file path to redirect logs to file instead of stderr
 
 **Implementation Details:**
 
 - Logger initialized in `PersistentPreRun` on root command
 - Stored in context using `contextKey` pattern for subcommand access
 - AWS SDK logging automatically enabled at DEBUG level (`-vv`)
-- All logs output to stderr, JSON responses to stdout (separation of concerns)
+- Logs output to stderr by default, or to file if `--log-file` specified
+- File mode: `os.O_CREATE|os.O_WRONLY|os.O_APPEND` (append to existing file)
+- JSON responses always to stdout (separation of concerns)
 
 **Log Level Resolution Priority:**
 
@@ -145,6 +148,15 @@ The tool uses Go's structured logging (`log/slog`) with configurable verbosity l
 # Via environment
 export LAMBDA_VERBOSITY=2
 ./lambda my-function  # Debug level
+
+# Write logs to file (appends to existing file)
+./lambda -v my-function --log-file=/tmp/lambda.log
+
+# JSON logs to file
+./lambda -vv my-function --log-file=/tmp/lambda.log --log-format=json
+
+# Tee behavior using shell redirection
+./lambda -v my-function 2>&1 | tee lambda.log
 ```
 
 ## Essential Commands
@@ -237,11 +249,12 @@ export LAMBDA_ROLE_ARN="arn:aws:iam::123456789012:role/LambdaRole"
 
 1. **CLI Layer (`cmd/`)**
    - **Root Command** (`cmd/root.go`): Entry point with default subcommand routing and logger initialization
-     - Defines persistent flags for all subcommands (verbosity, quiet, log-format, etc.)
-     - `PersistentPreRun` initializes slog logger based on verbosity flags
+     - Defines persistent flags for all subcommands (verbosity, quiet, log-format, log-file, etc.)
+     - `PersistentPreRun` initializes slog logger based on verbosity and output configuration
      - Logger stored in context for subcommand access via `getLogger(cmd)`
      - Helper functions: `resolveLogLevel()`, `createLogger()`, `getLogger()`
      - Uses local logger variables with `logger.With()` for DRY structured logging
+     - File handle management: Opens log file with append mode, stores in package-level variable for program lifetime
    - **Invoke Subcommand** (`cmd/invoke.go`): Lambda invocation functionality
      - Cobra command definition inheriting persistent flags from root
      - Viper configuration management: flags > env vars > defaults
