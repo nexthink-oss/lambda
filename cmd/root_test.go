@@ -62,6 +62,9 @@ func TestRootCmdPersistentFlags(t *testing.T) {
 		{"quiet", "false"},     // New quiet flag
 		{"log-format", "text"}, // New log format flag
 		{"log-file", ""},       // New log file flag
+		{"raw", "false"},       // New raw flag
+		{"jsonl", "false"},     // New jsonl flag
+		{"parallel", "1"},      // New parallel flag
 	}
 
 	for _, tt := range tests {
@@ -83,6 +86,7 @@ func TestRootCmdFlagsInheritedByInvoke(t *testing.T) {
 	flags := []string{
 		"payload", "stdin", "async", "timeout", "jq",
 		"role-arn", "role-session-name", "verbosity", "quiet", "log-format", "log-file",
+		"raw", "jsonl", "parallel",
 	}
 
 	for _, flagName := range flags {

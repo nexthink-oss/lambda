@@ -159,6 +159,256 @@ export LAMBDA_VERBOSITY=2
 ./lambda -v my-function 2>&1 | tee lambda.log
 ```
 
+### Output File Support
+
+The tool supports writing JSON responses to a file instead of stdout via the `--out-file` flag.
+
+**Use Cases:**
+
+- Saving Lambda responses to disk for later analysis
+- Accumulating multiple invocation results
+- Separating JSON output from logs (logs go to stderr or --log-file)
+- Programmatic processing without shell redirection
+
+**Configuration:**
+
+- Flag: `--out-file /path/to/output.json`
+- Environment: `LAMBDA_OUT_FILE`
+- Append mode: `--append` (default: overwrite)
+- Environment: `LAMBDA_APPEND`
+
+**Behavior:**
+
+- **Default (overwrite)**: Creates new file or truncates existing file
+- **Append mode** (`--append`): Appends to existing file, useful for accumulating results
+- **JSONL compatibility**: Works with `--jsonl` for batch processing output
+- **jq filtering**: `--jq` filter applies before writing to file
+- **Error output**: Errors are written to file as JSON + human message to stderr
+
+**File Mode:**
+
+```go
+// Overwrite (default)
+mode := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+
+// Append (with --append flag)
+mode := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+```
+
+**Examples:**
+
+```bash
+# Write response to file (overwrite)
+./lambda my-function --out-file response.json
+
+# Append multiple responses
+./lambda my-function --payload '{"id":1}' --out-file responses.json --append
+./lambda my-function --payload '{"id":2}' --out-file responses.json --append
+
+# JSONL batch with file output
+cat batch.jsonl | lambda --stdin --jsonl my-function --out-file results.jsonl
+
+# File output with jq filtering
+./lambda my-function --jq '.payload' --out-file filtered.json
+
+# Via environment
+export LAMBDA_OUT_FILE=/tmp/lambda-response.json
+export LAMBDA_APPEND=true
+./lambda my-function
+```
+
+### Payload Input Methods
+
+The tool supports multiple methods for providing Lambda function payloads.
+
+**Input Methods:**
+
+1. **Inline JSON**: Pass JSON directly as a string
+2. **File path**: Automatically detected via `os.Stat()`
+3. **file:// URL prefix**: Explicit file reference (supports both formats)
+4. **stdin**: Read from standard input
+
+**file:// URL Prefix Support:**
+
+The `--payload` flag supports `file://` URL prefix for explicit file references:
+
+- `file://relative/path.json` → Relative path
+- `file:///absolute/path.json` → Absolute path (triple slash)
+
+**URL Parsing Logic** (`cmd/invoke.go:getPayload()`):
+
+```go
+if len(payloadFlag) >= 7 && payloadFlag[:7] == "file://" {
+    hasFilePrefix = true
+    if len(payloadFlag) >= 8 && payloadFlag[7] == '/' {
+        filePath = payloadFlag[7:]  // Strip "file://" keeping the leading /
+    } else {
+        filePath = payloadFlag[7:]  // Strip "file://" for relative paths
+    }
+}
+```
+
+**Validation:**
+
+- `file://` payload and `--stdin` are mutually exclusive
+- Returns error: `cannot use both --payload file:// and --stdin`
+
+**Examples:**
+
+```bash
+# Inline JSON
+./lambda my-function --payload '{"key":"value"}'
+
+# Auto-detected file path
+./lambda my-function --payload /path/to/payload.json
+
+# Explicit file:// URL (absolute)
+./lambda my-function --payload file:///path/to/payload.json
+
+# Explicit file:// URL (relative)
+./lambda my-function --payload file://./payload.json
+
+# stdin
+echo '{"key":"value"}' | lambda --stdin my-function
+
+# file:// with non-existent file (error)
+./lambda my-function --payload file:///nonexistent.json
+# Error: open /nonexistent.json: no such file or directory
+```
+
+### JSONL Batch Processing and Binary Payloads
+
+**JSONL Support** (`--jsonl` flag):
+
+The tool supports processing multiple Lambda invocations from newline-delimited JSON (JSONL) input with parallel execution.
+
+**Key Features:**
+- Line-by-line streaming processing (low memory usage)
+- Parallel worker pool for concurrent invocations
+- Continue-on-error behavior (collects all results)
+- Line number tracking for debugging
+- Results sorted by line number before output
+
+**Flag Requirements:**
+- `--jsonl` requires `--stdin` (reads from standard input)
+- `--jsonl` and `--raw` are mutually exclusive
+- `--jsonl` cannot be used with `--payload`
+- `--parallel` requires `--jsonl` (defaults to 1 worker, max 100)
+
+**Implementation Details** (`cmd/invoke.go`):
+
+```go
+// Worker pool pattern
+func processJSONL(cmd *cobra.Command, functionName string, jqFilter string, workers int) error {
+    // 1. Create buffered channels for input lines and results
+    inputCh := make(chan jsonlInput, workers*2)
+    resultsCh := make(chan output.Response, workers*2)
+
+    // 2. Spawn worker pool
+    var wg sync.WaitGroup
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+        go func() {
+            defer wg.Done()
+            for input := range inputCh {
+                // Validate JSON, invoke Lambda, send result
+            }
+        }()
+    }
+
+    // 3. Read stdin line-by-line with bufio.Scanner
+    scanner := bufio.NewScanner(os.Stdin)
+    lineNum := 1
+    for scanner.Scan() {
+        inputCh <- jsonlInput{lineNum, scanner.Bytes()}
+        lineNum++
+    }
+
+    // 4. Close channels, wait for workers, sort results by line number
+    close(inputCh)
+    wg.Wait()
+    sort.Slice(results, func(i, j int) { return results[i].LineNumber < results[j].LineNumber })
+
+    // 5. Print results with PrintJSONLResults()
+    return output.PrintJSONLResults(results, jqFilter)
+}
+```
+
+**Output Format** (`internal/output/json.go`):
+
+The `Response` struct includes an optional `LineNumber` field for JSONL results:
+
+```go
+type Response struct {
+    Success     bool            `json:"success"`
+    StatusCode  int             `json:"status_code,omitempty"`
+    Payload     json.RawMessage `json:"payload,omitempty"`
+    Error       string          `json:"error,omitempty"`
+    FunctionARN string          `json:"function_arn"`
+    LineNumber  int             `json:"line_number,omitempty"`  // NEW
+}
+```
+
+**Binary/Raw Payload Support** (`--raw` flag):
+
+Sends payload bytes directly to Lambda without JSON validation.
+
+**Use Cases:**
+- Binary formats (protobuf, msgpack, custom encodings)
+- Plain text data
+- Pre-validated JSON when validation overhead is unwanted
+
+**Implementation:**
+- Skips `json.Valid()` check in payload validation
+- Skips automatic empty payload → `{}` conversion
+- Sends exact bytes from `--stdin` or `--payload` to Lambda
+
+**Flag Validation** (`cmd/invoke.go:runInvoke()`):
+
+```go
+// Mutual exclusivity and requirement checks
+if jsonl && !stdin { return error("--jsonl requires --stdin") }
+if jsonl && raw { return error("--jsonl and --raw are mutually exclusive") }
+if jsonl && payload != "" { return error("--jsonl cannot be used with --payload") }
+if parallel > 1 && !jsonl { return error("--parallel requires --jsonl") }
+if parallel < 1 || parallel > 100 { return error("--parallel must be between 1 and 100") }
+
+// Conditional validation
+if !raw && len(payloadBytes) > 0 && !json.Valid(payloadBytes) {
+    return error("payload is not valid JSON")
+}
+
+// Skip empty payload default for --raw
+if len(payloadBytes) == 0 && !raw {
+    payloadBytes = []byte("{}")
+}
+```
+
+**Examples:**
+
+```bash
+# JSONL with sequential processing (1 worker)
+cat batch.jsonl | lambda --stdin --jsonl my-function
+
+# JSONL with parallel processing (10 workers)
+cat batch.jsonl | lambda --stdin --jsonl --parallel 10 my-function
+
+# JSONL with jq filtering
+cat batch.jsonl | lambda --stdin --jsonl --jq '.payload.result' my-function
+
+# Raw binary payload
+cat data.pb | lambda --stdin --raw my-function
+
+# Raw text payload
+echo "plain text" | lambda --stdin --raw my-function
+
+# Via environment variables
+export LAMBDA_JSONL=true
+export LAMBDA_STDIN=true
+export LAMBDA_PARALLEL=5
+cat batch.jsonl | lambda my-function
+```
+
 ## Essential Commands
 
 ### Build and Run

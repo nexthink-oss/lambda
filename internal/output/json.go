@@ -3,6 +3,7 @@ package output
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/itchyny/gojq"
@@ -15,11 +16,12 @@ type Response struct {
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	Error       string          `json:"error,omitempty"`
 	FunctionARN string          `json:"function_arn"`
+	LineNumber  int             `json:"line_number,omitempty"`
 }
 
-// PrintJSON outputs the response as formatted JSON to stdout
-func PrintJSON(resp Response) error {
-	encoder := json.NewEncoder(os.Stdout)
+// PrintJSON outputs the response as formatted JSON to the provided writer
+func PrintJSON(w io.Writer, resp Response) error {
+	encoder := json.NewEncoder(w)
 	encoder.SetIndent("", "  ")
 	return encoder.Encode(resp)
 }
@@ -61,8 +63,8 @@ func ApplyJQ(data []byte, jqExpr string) ([]byte, error) {
 	return result, nil
 }
 
-// PrintWithJQ outputs JSON response with optional jq filtering
-func PrintWithJQ(resp Response, jqExpr string) error {
+// PrintWithJQ outputs JSON response with optional jq filtering to the provided writer
+func PrintWithJQ(w io.Writer, resp Response, jqExpr string) error {
 	// First marshal the response to JSON
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -76,21 +78,21 @@ func PrintWithJQ(resp Response, jqExpr string) error {
 	}
 
 	// Print the filtered result
-	fmt.Println(string(filtered))
-	return nil
+	_, err = fmt.Fprintln(w, string(filtered))
+	return err
 }
 
-// PrintErrorWithMessage outputs error as JSON (possibly filtered) and human message to stderr
+// PrintErrorWithMessage outputs error as JSON (possibly filtered) to the writer and human message to stderr
 // Returns the error for the caller to handle (e.g., exit with appropriate code).
-func PrintErrorWithMessage(functionARN, errorMsg, jqExpr string) error {
+func PrintErrorWithMessage(w io.Writer, functionARN, errorMsg, jqExpr string) error {
 	resp := Response{
 		Success:     false,
 		Error:       errorMsg,
 		FunctionARN: functionARN,
 	}
 
-	// Print JSON to stdout (possibly filtered)
-	if err := PrintWithJQ(resp, jqExpr); err != nil {
+	// Print JSON to output writer (possibly filtered)
+	if err := PrintWithJQ(w, resp, jqExpr); err != nil {
 		fmt.Fprintf(os.Stderr, "failed to encode error response: %v\n", err)
 		return err
 	}
@@ -99,4 +101,54 @@ func PrintErrorWithMessage(functionARN, errorMsg, jqExpr string) error {
 	fmt.Fprintf(os.Stderr, "Error: %s\n", errorMsg)
 
 	return fmt.Errorf("%s", errorMsg)
+}
+
+// applyJQWithFallback applies jq filter to data, falling back to original data on error
+func applyJQWithFallback(data []byte, jqExpr string) []byte {
+	if jqExpr == "" {
+		return data
+	}
+
+	filtered, err := ApplyJQ(data, jqExpr)
+	if err != nil {
+		return data // Fall back to unfiltered on error
+	}
+	return filtered
+}
+
+// PrintJSONLResults outputs multiple JSONL results, one per line to the provided writer
+func PrintJSONLResults(w io.Writer, results []Response, jqExpr string) error {
+	hasErrors := false
+
+	for _, resp := range results {
+		// Marshal to JSON
+		data, err := json.Marshal(resp)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to marshal response for line %d: %v\n", resp.LineNumber, err)
+			hasErrors = true
+			continue
+		}
+
+		// Apply jq filter if provided (with fallback to unfiltered)
+		output := applyJQWithFallback(data, jqExpr)
+
+		// Print to output writer (one line per result)
+		if _, err := fmt.Fprintln(w, string(output)); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to write output for line %d: %v\n", resp.LineNumber, err)
+			hasErrors = true
+			continue
+		}
+
+		// Track errors
+		if !resp.Success {
+			hasErrors = true
+		}
+	}
+
+	// Return error if any invocation failed
+	if hasErrors {
+		return fmt.Errorf("one or more invocations failed")
+	}
+
+	return nil
 }

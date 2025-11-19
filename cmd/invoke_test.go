@@ -198,6 +198,9 @@ func TestNewInvokeCmd(t *testing.T) {
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("role-session-name"))
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("verbosity"))
 	assert.NotNil(t, cmd.InheritedFlags().Lookup("log-file"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("raw"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("jsonl"))
+	assert.NotNil(t, cmd.InheritedFlags().Lookup("parallel"))
 
 	// Test command accepts at most 1 arg (function ARN)
 	err := cmd.Args(cmd, []string{"arn:aws:lambda:us-east-1:123456789012:function:test"})
@@ -264,4 +267,108 @@ func TestGetPayloadWithDifferentFileTypes(t *testing.T) {
 			assert.Equal(t, tt.content, got)
 		})
 	}
+}
+
+func TestGetPayloadWithFilePrefix(t *testing.T) {
+	tests := []struct {
+		name        string
+		payloadFlag string
+		setupFile   func() (string, func()) // Returns filepath and cleanup
+		want        []byte
+		wantErr     bool
+		errContains string
+	}{
+		{
+			name: "file:// with relative path",
+			setupFile: func() (string, func()) {
+				tmpDir := t.TempDir()
+				relPath := "test.json"
+				absPath := filepath.Join(tmpDir, relPath)
+				content := []byte(`{"file":"relative"}`)
+				err := os.WriteFile(absPath, content, 0644)
+				require.NoError(t, err)
+
+				// Change to tmpDir so relative path works
+				oldWd, err := os.Getwd()
+				require.NoError(t, err)
+				err = os.Chdir(tmpDir)
+				require.NoError(t, err)
+
+				return "file://" + relPath, func() { _ = os.Chdir(oldWd) }
+			},
+			want:    []byte(`{"file":"relative"}`),
+			wantErr: false,
+		},
+		{
+			name: "file:/// with absolute path",
+			setupFile: func() (string, func()) {
+				tmpDir := t.TempDir()
+				absPath := filepath.Join(tmpDir, "test.json")
+				content := []byte(`{"file":"absolute"}`)
+				err := os.WriteFile(absPath, content, 0644)
+				require.NoError(t, err)
+
+				return "file://" + absPath, func() {}
+			},
+			want:    []byte(`{"file":"absolute"}`),
+			wantErr: false,
+		},
+		{
+			name:        "file:// with non-existent file",
+			payloadFlag: "file:///nonexistent/path/file.json",
+			wantErr:     true,
+			errContains: "no such file",
+		},
+		{
+			name: "file:// with complex JSON",
+			setupFile: func() (string, func()) {
+				tmpDir := t.TempDir()
+				absPath := filepath.Join(tmpDir, "complex.json")
+				content := []byte(`{"nested":{"data":[1,2,3]},"unicode":"こんにちは"}`)
+				err := os.WriteFile(absPath, content, 0644)
+				require.NoError(t, err)
+
+				return "file://" + absPath, func() {}
+			},
+			want:    []byte(`{"nested":{"data":[1,2,3]},"unicode":"こんにちは"}`),
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payloadFlag := tt.payloadFlag
+			var cleanup func()
+
+			if tt.setupFile != nil {
+				payloadFlag, cleanup = tt.setupFile()
+				defer cleanup()
+			}
+
+			got, err := getPayload(payloadFlag, false)
+
+			if tt.wantErr {
+				require.Error(t, err)
+				if tt.errContains != "" {
+					assert.Contains(t, err.Error(), tt.errContains)
+				}
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestGetPayloadFilePrefixWithStdinConflict(t *testing.T) {
+	// Test that file:// prefix conflicts with --stdin
+	tmpDir := t.TempDir()
+	filePath := filepath.Join(tmpDir, "test.json")
+	err := os.WriteFile(filePath, []byte(`{"test":"data"}`), 0644)
+	require.NoError(t, err)
+
+	_, err = getPayload("file://"+filePath, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot use both --payload and --stdin")
 }

@@ -150,20 +150,12 @@ func TestPrintJSON(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Capture stdout
-			oldStdout := os.Stdout
-			r, w, _ := os.Pipe()
-			os.Stdout = w
-
-			err := PrintJSON(tt.resp)
-
-			// Restore stdout
-			_ = w.Close()
-			os.Stdout = oldStdout
-
-			// Read captured output
+			// Use a buffer as the writer
 			var buf bytes.Buffer
-			_, _ = io.Copy(&buf, r)
+
+			err := PrintJSON(&buf, tt.resp)
+
+			// No need to restore stdout anymore
 
 			if tt.wantErr {
 				assert.Error(t, err)
@@ -241,20 +233,10 @@ func TestPrintWithJQ(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Capture stdout
-			oldStdout := os.Stdout
-			r, w, _ := os.Pipe()
-			os.Stdout = w
-
-			err := PrintWithJQ(tt.resp, tt.jqExpr)
-
-			// Restore stdout
-			_ = w.Close()
-			os.Stdout = oldStdout
-
-			// Read captured output
+			// Use a buffer as the writer
 			var buf bytes.Buffer
-			_, _ = io.Copy(&buf, r)
+
+			err := PrintWithJQ(&buf, tt.resp, tt.jqExpr)
 
 			if tt.wantErr {
 				assert.Error(t, err)
@@ -305,25 +287,22 @@ func TestPrintErrorWithMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Capture stdout and stderr
-			oldStdout := os.Stdout
+			// Use buffers as writers
+			var bufOut bytes.Buffer
+
+			// Capture stderr
 			oldStderr := os.Stderr
-			rOut, wOut, _ := os.Pipe()
 			rErr, wErr, _ := os.Pipe()
-			os.Stdout = wOut
 			os.Stderr = wErr
 
-			err := PrintErrorWithMessage(tt.functionARN, tt.errorMsg, tt.jqExpr)
+			err := PrintErrorWithMessage(&bufOut, tt.functionARN, tt.errorMsg, tt.jqExpr)
 
-			// Restore stdout and stderr
-			_ = wOut.Close()
+			// Restore stderr
 			_ = wErr.Close()
-			os.Stdout = oldStdout
 			os.Stderr = oldStderr
 
-			// Read captured outputs
-			var bufOut, bufErr bytes.Buffer
-			_, _ = io.Copy(&bufOut, rOut)
+			// Read captured stderr
+			var bufErr bytes.Buffer
 			_, _ = io.Copy(&bufErr, rErr)
 
 			// Verify error is returned

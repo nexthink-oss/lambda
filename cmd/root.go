@@ -15,10 +15,16 @@ import (
 // contextKey is used for storing values in context
 type contextKey string
 
-const loggerKey contextKey = "logger"
+const (
+	loggerKey    contextKey = "logger"
+	outWriterKey contextKey = "outWriter"
+)
 
 // logFileHandle stores the open log file handle for the program's lifetime
 var logFileHandle *os.File
+
+// outFileHandle stores the open output file handle for the program's lifetime
+var outFileHandle *os.File
 
 // NewRootCmd creates and returns the root cobra command
 func NewRootCmd() *cobra.Command {
@@ -51,18 +57,39 @@ Examples:
 		SilenceUsage:  true,
 		SilenceErrors: true,
 
-		// Initialize logger before any command runs
+		// Initialize logger and output writer before any command runs
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			logger, err := createLogger()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 				os.Exit(1)
 			}
-			if logFileHandle != nil {
-				defer logFileHandle.Close()
+
+			// Create output writer
+			outWriter, err := createOutputWriter()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
 			}
+
 			ctx := context.WithValue(cmd.Context(), loggerKey, logger)
+			ctx = context.WithValue(ctx, outWriterKey, outWriter)
 			cmd.SetContext(ctx)
+		},
+
+		// Clean up file handles after command execution
+		PersistentPostRun: func(cmd *cobra.Command, args []string) {
+			logger := getLogger(cmd)
+			if logFileHandle != nil {
+				if err := logFileHandle.Close(); err != nil {
+					logger.Warn("Failed to close log file", slog.String("error", err.Error()))
+				}
+			}
+			if outFileHandle != nil {
+				if err := outFileHandle.Close(); err != nil {
+					logger.Warn("Failed to close output file", slog.String("error", err.Error()))
+				}
+			}
 		},
 
 		RunE: runInvoke,
@@ -81,24 +108,43 @@ Examples:
 	cmd.PersistentFlags().String("role-session-name", "lambda-cli", "Session name for assumed role (appears in CloudTrail)")
 	cmd.PersistentFlags().String("log-format", "text", "Log format (text, json)")
 	cmd.PersistentFlags().String("log-file", "", "Write logs to file instead of stderr")
+	cmd.PersistentFlags().String("out-file", "", "Write JSON output to file instead of stdout")
+	cmd.PersistentFlags().Bool("append", false, "Append to output file instead of overwriting (requires --out-file)")
+	cmd.PersistentFlags().Bool("raw", false, "Send payload as raw bytes (no JSON validation)")
+	cmd.PersistentFlags().Bool("jsonl", false, "Treat stdin as JSONL format (one invocation per line)")
+	cmd.PersistentFlags().Int("parallel", 1, "Number of parallel workers for JSONL processing")
 
 	// Configure Viper
 	viper.SetEnvPrefix("LAMBDA")
 	viper.AutomaticEnv()
 	_ = viper.BindEnv("function_arn", "LAMBDA_FUNCTION_ARN")
 
-	// Bind all persistent flags to Viper
-	_ = viper.BindPFlag("payload", cmd.PersistentFlags().Lookup("payload"))
-	_ = viper.BindPFlag("stdin", cmd.PersistentFlags().Lookup("stdin"))
-	_ = viper.BindPFlag("async", cmd.PersistentFlags().Lookup("async"))
-	_ = viper.BindPFlag("timeout", cmd.PersistentFlags().Lookup("timeout"))
-	_ = viper.BindPFlag("jq", cmd.PersistentFlags().Lookup("jq"))
-	_ = viper.BindPFlag("role_arn", cmd.PersistentFlags().Lookup("role-arn"))
-	_ = viper.BindPFlag("role_session_name", cmd.PersistentFlags().Lookup("role-session-name"))
-	_ = viper.BindPFlag("verbosity", cmd.PersistentFlags().Lookup("verbosity"))
-	_ = viper.BindPFlag("quiet", cmd.PersistentFlags().Lookup("quiet"))
-	_ = viper.BindPFlag("log_format", cmd.PersistentFlags().Lookup("log-format"))
-	_ = viper.BindPFlag("log_file", cmd.PersistentFlags().Lookup("log-file"))
+	// Bind all persistent flags to Viper programmatically
+	// Map flag names to their Viper keys (converts hyphenated names to underscores)
+	flagBindings := map[string]string{
+		"payload":           "payload",
+		"stdin":             "stdin",
+		"async":             "async",
+		"timeout":           "timeout",
+		"jq":                "jq",
+		"role-arn":          "role_arn",
+		"role-session-name": "role_session_name",
+		"verbosity":         "verbosity",
+		"quiet":             "quiet",
+		"log-format":        "log_format",
+		"log-file":          "log_file",
+		"out-file":          "out_file",
+		"append":            "append",
+		"raw":               "raw",
+		"jsonl":             "jsonl",
+		"parallel":          "parallel",
+	}
+
+	for flagName, viperKey := range flagBindings {
+		if flag := cmd.PersistentFlags().Lookup(flagName); flag != nil {
+			_ = viper.BindPFlag(viperKey, flag)
+		}
+	}
 
 	// Add subcommands
 	cmd.AddCommand(NewInvokeCmd())
@@ -140,7 +186,7 @@ func createLogger() (*slog.Logger, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to open log file %s: %w", logFile, err)
 		}
-		logFileHandle = file  // Store for program lifetime
+		logFileHandle = file // Store for program lifetime
 		writer = file
 	}
 
@@ -167,4 +213,36 @@ func getLogger(cmd *cobra.Command) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: slog.LevelWarn,
 	}))
+}
+
+// createOutputWriter creates the output writer based on configuration
+func createOutputWriter() (io.Writer, error) {
+	outFile := viper.GetString("out_file")
+	if outFile == "" {
+		return os.Stdout, nil
+	}
+
+	// Determine file mode (overwrite by default, append if flag set)
+	mode := os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+	if viper.GetBool("append") {
+		mode = os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	}
+
+	file, err := os.OpenFile(outFile, mode, 0666)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open output file %s: %w", outFile, err)
+	}
+
+	outFileHandle = file // Store for program lifetime
+	return file, nil
+}
+
+// getOutputWriter retrieves the output writer from the command context
+func getOutputWriter(cmd *cobra.Command) io.Writer {
+	ctx := cmd.Context()
+	if writer, ok := ctx.Value(outWriterKey).(io.Writer); ok {
+		return writer
+	}
+	// Fallback to stdout if not in context
+	return os.Stdout
 }

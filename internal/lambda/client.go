@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -16,11 +16,10 @@ import (
 	"github.com/aws/smithy-go/logging"
 )
 
-const (
-	// ARN validation patterns for IAM role ARNs
-	arnPrefix     = "arn:aws"
-	arnIAMPattern = ":iam::"
-	arnRoleType   = ":role/"
+var (
+	// roleARNPattern validates IAM role ARN format supporting all AWS partitions
+	// Format: arn:aws[-partition]:iam::ACCOUNT_ID:role/ROLE_NAME
+	roleARNPattern = regexp.MustCompile(`^arn:aws(-[a-z-]+)?:iam::\d{12}:role/[\w+=,.@-]+$`)
 )
 
 // Client wraps the AWS Lambda client with additional configuration
@@ -74,9 +73,9 @@ func NewClient(ctx context.Context, cfg Config) (*Client, error) {
 
 	// If role ARN is provided, assume the role
 	if cfg.RoleARN != "" {
-		// Validate role ARN format - support all AWS partitions (aws, aws-us-gov, aws-cn, etc.)
-		if !strings.HasPrefix(cfg.RoleARN, arnPrefix) || !strings.Contains(cfg.RoleARN, arnIAMPattern) || !strings.Contains(cfg.RoleARN, arnRoleType) {
-			return nil, fmt.Errorf("invalid role ARN format: must be arn:aws[-partition]:iam::ACCOUNT:role/NAME")
+		// Validate role ARN format using regex
+		if !roleARNPattern.MatchString(cfg.RoleARN) {
+			return nil, fmt.Errorf("invalid role ARN format: must be arn:aws[-partition]:iam::ACCOUNT_ID:role/ROLE_NAME (got: %s)", cfg.RoleARN)
 		}
 
 		// Create STS client with base credentials
@@ -141,14 +140,15 @@ func (c *Client) InvokeSync(ctx context.Context, functionARN string, payload []b
 
 	// Check for function errors
 	if output.FunctionError != nil {
+		funcErr := *output.FunctionError
 		logger.Warn("Lambda function error",
-			slog.String("error_type", *output.FunctionError),
+			slog.String("error_type", funcErr),
 			slog.Int("status_code", int(output.StatusCode)),
 		)
 		return &InvokeResult{
 			StatusCode: int(output.StatusCode),
 			Payload:    output.Payload,
-		}, fmt.Errorf("lambda function error: %s", *output.FunctionError)
+		}, fmt.Errorf("lambda function error: %s", funcErr)
 	}
 
 	return &InvokeResult{

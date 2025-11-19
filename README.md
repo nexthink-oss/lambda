@@ -7,8 +7,10 @@ A simple, idiomatic Go CLI tool for triggering AWS Lambda functions with JSON ou
 - **AWS SDK v2**: Uses the standard AWS Go SDK v2 with default credential chain
 - **Chained IAM Role Assumption**: Assume IAM roles for cross-account access and privilege elevation
 - **Synchronous & Asynchronous**: Support for both RequestResponse and Event invocation types
-- **Flexible Payload Input**: Accept JSON payload via flag, file path, or stdin
+- **Flexible Payload Input**: Accept JSON payload via flag, file path, `file://` URL, or stdin
+- **File Output Support**: Write JSON responses to files with overwrite or append modes
 - **JSON Output**: All responses (success and errors) formatted as JSON
+- **JSONL Batch Processing**: Process multiple invocations in parallel from newline-delimited JSON
 - **Environment Variable Configuration**: Configure all options via environment variables
 - **jq Filtering**: Filter JSON output using jq expressions
 - **Structured Logging**: Configurable log levels with slog (WARN, INFO, DEBUG) and formats (text, JSON)
@@ -41,17 +43,29 @@ The function ARN can be provided as an argument or via the `LAMBDA_FUNCTION_ARN`
 
 ### Flags
 
-- `--payload <json>`: JSON payload to send (inline JSON or file path)
+**Payload Flags:**
+- `--payload <json>`: JSON payload to send (inline JSON, file path, or `file://` URL)
 - `--stdin`: Read payload from stdin
+- `--raw`: Send payload as raw bytes without JSON validation
+- `--jsonl`: Treat stdin as JSONL format (one invocation per line, requires `--stdin`)
+- `--parallel <n>`: Number of parallel workers for JSONL processing (default: 1, requires `--jsonl`)
+
+**Invocation Flags:**
 - `--async`: Use asynchronous invocation (Event type, default is RequestResponse)
 - `--timeout <duration>`: Timeout for Lambda invocation (default: 5m)
 - `--role-arn <arn>`: IAM role ARN to assume before invoking Lambda
 - `--role-session-name <name>`: Session name for assumed role (default: `lambda-cli`)
+
+**Output Flags:**
+- `--jq <expression>`: jq expression to filter JSON output (e.g., `.payload`)
+- `--out-file <path>`: Write JSON output to file instead of stdout
+- `--append`: Append to output file instead of overwriting (requires `--out-file`)
+
+**Logging Flags:**
 - `-v, --verbosity`: Increase logging verbosity (repeatable: `-v` for INFO, `-vv` for DEBUG)
 - `-q, --quiet`: Quiet mode - only show errors
 - `--log-format <format>`: Log format: `text` (default) or `json`
 - `--log-file <path>`: Write logs to file instead of stderr (appends to existing file)
-- `--jq <expression>`: jq expression to filter JSON output (e.g., `.payload`)
 
 ### Environment Variables
 
@@ -64,12 +78,17 @@ All flags can be configured via environment variables:
 | `LAMBDA_ROLE_SESSION_NAME` | Session name for assumed role | `lambda-cli` (default) |
 | `LAMBDA_PAYLOAD` | JSON payload | `'{"key":"value"}'` |
 | `LAMBDA_STDIN` | Read from stdin | `true` or `false` |
+| `LAMBDA_RAW` | Send raw bytes (no validation) | `true` or `false` |
+| `LAMBDA_JSONL` | JSONL batch processing | `true` or `false` |
+| `LAMBDA_PARALLEL` | Parallel workers for JSONL | `1-100` (default: `1`) |
 | `LAMBDA_ASYNC` | Async invocation | `true` or `false` |
 | `LAMBDA_TIMEOUT` | Timeout duration | `5m`, `30s`, etc. |
 | `LAMBDA_VERBOSITY` | Verbosity level | `0` (warn), `1` (info), `2` (debug) |
 | `LAMBDA_QUIET` | Quiet mode (errors only) | `true` or `false` |
 | `LAMBDA_LOG_FORMAT` | Log output format | `text` (default) or `json` |
 | `LAMBDA_LOG_FILE` | Log file path | `/path/to/log/file.log` |
+| `LAMBDA_OUT_FILE` | Output file path | `/path/to/output.json` |
+| `LAMBDA_APPEND` | Append to output file | `true` or `false` |
 | `LAMBDA_JQ` | jq filter expression | `.payload`, `.status_code`, etc. |
 
 **Priority**: Command-line flags > Environment variables > Defaults
@@ -112,7 +131,33 @@ Output:
 #### Read Payload from File
 
 ```bash
+# Auto-detected file path
 lambda --payload ./payload.json arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Explicit file:// URL (absolute path)
+lambda --payload file:///path/to/payload.json arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Explicit file:// URL (relative path)
+lambda --payload file://./payload.json arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### Write Output to File
+
+```bash
+# Write response to file (overwrites existing)
+lambda --payload '{"key":"value"}' --out-file response.json arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Append multiple responses to same file
+lambda --payload '{"id":1}' --out-file results.json --append arn:aws:lambda:us-east-1:123456789012:function:my-function
+lambda --payload '{"id":2}' --out-file results.json --append arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Combine with jq filtering
+lambda --payload '{}' --out-file filtered.json --jq '.payload' arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Via environment variable
+export LAMBDA_OUT_FILE=/tmp/lambda-output.json
+export LAMBDA_APPEND=true
+lambda --payload '{}' arn:aws:lambda:us-east-1:123456789012:function:my-function
 ```
 
 #### Read Payload from Stdin
@@ -240,6 +285,90 @@ Output:
 export LAMBDA_JQ='.payload'
 lambda --payload '{}' arn:aws:lambda:us-east-1:123456789012:function:my-function
 ```
+
+### JSONL Batch Processing
+
+Process multiple Lambda invocations in parallel from newline-delimited JSON input:
+
+#### Sequential Processing (One at a Time)
+
+```bash
+cat payloads.jsonl | lambda --stdin --jsonl arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+Example `payloads.jsonl`:
+```jsonl
+{"userId": 1, "action": "login"}
+{"userId": 2, "action": "logout"}
+{"userId": 3, "action": "purchase", "amount": 99.99}
+```
+
+Output (JSONL format with line numbers):
+```jsonl
+{"success":true,"status_code":200,"payload":{"result":"ok"},"function_arn":"arn:aws:lambda:...","line_number":1}
+{"success":true,"status_code":200,"payload":{"result":"ok"},"function_arn":"arn:aws:lambda:...","line_number":2}
+{"success":true,"status_code":200,"payload":{"result":"ok"},"function_arn":"arn:aws:lambda:...","line_number":3}
+```
+
+#### Parallel Processing (5 Workers)
+
+```bash
+cat large-batch.jsonl | lambda --stdin --jsonl --parallel 5 arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### JSONL with jq Filtering
+
+Extract only successful payloads:
+
+```bash
+cat payloads.jsonl | lambda --stdin --jsonl --jq '.payload' arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### JSONL with File Output
+
+Save batch processing results to file:
+
+```bash
+# Write all results to file
+cat batch.jsonl | lambda --stdin --jsonl --out-file results.jsonl arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Parallel processing with file output
+cat large-batch.jsonl | lambda --stdin --jsonl --parallel 10 --out-file results.jsonl arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+#### Error Handling
+
+JSONL processing continues on errors, collecting all results:
+
+```jsonl
+{"valid": "json"}
+invalid json here
+{"another": "valid"}
+```
+
+Output shows both successes and errors with line numbers:
+```jsonl
+{"success":true,"status_code":200,"payload":{"result":"ok"},"function_arn":"arn:aws:lambda:...","line_number":1}
+{"success":false,"error":"invalid JSON","function_arn":"arn:aws:lambda:...","line_number":2}
+{"success":true,"status_code":200,"payload":{"result":"ok"},"function_arn":"arn:aws:lambda:...","line_number":3}
+```
+
+### Raw Binary Payloads
+
+Send binary data without JSON validation using `--raw`:
+
+```bash
+# Send raw text
+echo "plain text data" | lambda --stdin --raw arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Send binary file
+cat image.png | lambda --stdin --raw arn:aws:lambda:us-east-1:123456789012:function:my-function
+
+# Send protobuf data
+cat message.pb | lambda --stdin --raw arn:aws:lambda:us-east-1:123456789012:function:my-function
+```
+
+**Note**: Lambda receives the exact bytes sent. The Lambda function is responsible for interpreting the binary format.
 
 ### Environment Variable Examples
 
